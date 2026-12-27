@@ -1,0 +1,33 @@
+# Óxido
+
+Navegador de escritorio escrito en Rust. En Windows usa el motor WebView2 (Chromium) que ya trae el sistema.
+
+## Usar
+Abre `Instalar Oxido.exe`. Se quita desde Configuración > Aplicaciones.
+Los datos (sesiones, favoritos) se guardan en `%LOCALAPPDATA%\Oxido`.
+
+## Atajos
+| Tecla | Acción |
+|---|---|
+| Ctrl+T / Ctrl+W | Nueva / cerrar pestaña |
+| Ctrl+Shift+T | Reabrir la última cerrada |
+| Ctrl+Tab / Ctrl+Shift+Tab | Pestaña siguiente / anterior |
+| Ctrl+L | Ir a la barra |
+| Ctrl+R o F5 | Recargar |
+| Ctrl+J | Descargas |
+| Clic con la rueda en una pestaña | Cerrarla |
+
+## Compilar
+Instala Rust 1.92 o posterior (rustup.rs) y ejecuta `cargo build --release`. Pruebas: `cargo test`.
+
+Instalador (requiere NSIS), desde `instalador/`: `makensis -DVERSION=<versión> -DORIGEN=<carpeta con oxido.exe y WebView2Loader.dll> oxido.nsi`
+
+## Código
+- `src/main.rs`: ventana, pestañas y órdenes
+- `src/direccion.rs`: decide si lo escrito es dirección o búsqueda
+- `src/barra.html`, `src/inicio.html`, `src/atajos.js`: interfaz
+
+## Publicar una versión
+1. Subir `version` en `Cargo.toml`.
+2. Ejecutar `bash instalador/compilar-en-linux.sh`, que deja el instalador y `version.txt` en `publicado/`.
+3. Subir todo junto a `main`. Óxido revisa `version.txt` al abrirse y cada 10 minutos.

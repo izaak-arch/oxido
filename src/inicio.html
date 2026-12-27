@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Nueva pestaña</title>
+<style>
+:root{--fondo:#1d1a18;--panel:#2a2522;--linea:#3d3530;--texto:#f1e9e2;--tenue:#a89a8f;--cobre:#e08a55;--patina:#5fbfa8}
+*{box-sizing:border-box;margin:0}
+body{min-height:100vh;background:var(--fondo);color:var(--texto);font:15px/1.5 "Segoe UI",system-ui,sans-serif;padding:clamp(32px,12vh,120px) clamp(24px,9vw,140px)}
+h1{font-size:clamp(52px,9vw,112px);font-weight:700;letter-spacing:-.05em;line-height:1;color:var(--cobre)}
+p{color:var(--tenue);margin-top:14px;max-width:46ch}
+kbd{font:inherit;color:var(--texto);background:var(--panel);padding:1px 7px;border-radius:3px}
+h2{font-size:15px;font-weight:600;margin:56px 0 6px}
+ul{list-style:none;padding:0;columns:260px;column-gap:40px}
+li{break-inside:avoid;border-bottom:1px solid var(--linea)}
+a{display:block;padding:11px 0;color:var(--texto);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+a:hover{color:var(--patina)}a:focus-visible{outline:2px solid var(--patina)}
+</style>
+<h1>Óxido</h1>
+<p>Escribe arriba una dirección o lo que quieras buscar. Con <kbd>Ctrl</kbd> <kbd>L</kbd> vuelves a la barra desde cualquier página.</p>
+<h2>Favoritos</h2><ul id="l"></ul><p id="v">Todavía no guardas ninguno. Abre una página y usa el marcador a la derecha de la barra.</p>
+<script>
+function pintar() {
+  const f = JSON.parse(localStorage.favoritos || '[]').filter(x => /^(https?|file):/i.test(x.url));
+  document.getElementById('v').hidden = f.length > 0;
+  document.getElementById('l').replaceChildren(...f.map(x => {
+    const li = document.createElement('li'), a = document.createElement('a');
+    a.href = a.title = x.url; a.textContent = x.titulo; li.append(a); return li;
+  }));
+}
+addEventListener('storage', pintar); pintar();
+</script>
+</html>

@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><title>Barra</title>
+<style>
+:root{--fondo:#1d1a18;--panel:#2a2522;--linea:#3d3530;--texto:#f1e9e2;--tenue:#a89a8f;--cobre:#e08a55;--patina:#5fbfa8}
+*{box-sizing:border-box;margin:0}
+body{height:88px;overflow:hidden;background:var(--fondo);color:var(--texto);font:13px "Segoe UI",system-ui,sans-serif;user-select:none;-webkit-user-select:none}
+button,input{font:inherit;color:inherit;background:none;border:0;outline:0}
+button{cursor:default}
+:focus-visible{outline:2px solid var(--patina);outline-offset:-2px}
+nav{height:40px;display:flex;align-items:end;padding-left:8px;border-bottom:1px solid var(--linea)}
+#pestanas{display:flex;min-width:0;overflow:hidden}
+.p{position:relative;display:flex;align-items:center;width:210px;min-width:44px;height:36px;color:var(--tenue)}
+.p+.p::before{content:"";position:absolute;left:0;top:11px;height:14px;width:1px;background:var(--linea)}
+.p .t{flex:1;min-width:0;height:100%;padding:0 4px 0 14px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.p:hover{color:var(--texto)}
+.p.on{color:var(--texto)}
+.p.on::after{content:"";position:absolute;left:10px;right:10px;bottom:0;height:3px;background:var(--cobre)}
+.p.carga::after{content:"";position:absolute;left:10px;right:10px;bottom:0;height:3px;background:var(--patina);animation:c 1s ease-in-out infinite alternate}
+@keyframes c{from{opacity:.25}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){.p.carga::after{animation:none}}
+.i{flex:none;width:32px;height:32px;display:grid;place-items:center;border-radius:4px;color:var(--texto)}
+.i:hover{background:var(--panel)}
+.i:disabled{opacity:.3;background:none}
+.i svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.x{width:24px;height:24px;margin-right:6px}.x svg{width:12px;height:12px}
+#nueva{margin:0 0 2px 4px}
+#asa{flex:1;min-width:48px;align-self:stretch}
+#actualizar{flex:none;height:28px;margin:0 8px 6px;padding:0 12px;border-radius:4px;background:var(--patina);color:#10201c;font-weight:600}
+#actualizar:disabled{opacity:.6}
+.v{flex:none;width:46px;height:39px;display:grid;place-items:center}
+.v:hover{background:var(--panel)}#salir:hover{background:#c42b1c;color:#fff}
+.v svg{width:10px;height:10px;fill:none;stroke:currentColor}
+#maximizar .r,.max #maximizar .m{display:none}.max #maximizar .r{display:inline}
+form{height:47px;display:flex;align-items:center;gap:4px;padding:0 10px}
+#d{flex:1;min-width:0;height:33px;margin:0 6px;padding:0 12px;background:var(--panel);border-bottom:2px solid var(--linea);border-radius:4px 4px 0 0;font-size:14px;user-select:text;-webkit-user-select:text}
+#d:focus{outline:0;border-color:var(--cobre)}
+#d::placeholder{color:var(--tenue)}
+#fav[aria-pressed=true]{color:var(--cobre)}#fav[aria-pressed=true] svg{fill:currentColor}
+</style>
+<nav><div id="pestanas" role="tablist"></div>
+<button class="i" id="nueva" data-o="nueva" title="Nueva pestaña (Ctrl+T)" aria-label="Nueva pestaña"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+<div id="asa"></div>
+<button id="actualizar" data-o="actualizar" hidden></button>
+<button class="v" id="minimizar" data-o="minimizar" title="Minimizar" aria-label="Minimizar"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></button>
+<button class="v" id="maximizar" data-o="maximizar" title="Maximizar" aria-label="Maximizar"><svg viewBox="0 0 10 10"><path class="m" d="M.5.5h9v9h-9z"/><path class="r" d="M.5 2.5h7v7h-7zM2.5 2.5v-2h7v7h-2"/></svg></button>
+<button class="v" id="salir" data-o="salir" title="Cerrar" aria-label="Cerrar ventana"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></button></nav>
+<form id="f">
+<button type="button" class="i" id="atras" data-o="atras" title="Atrás" aria-label="Atrás"><svg viewBox="0 0 24 24"><path d="M14 5l-7 7 7 7"/></svg></button>
+<button type="button" class="i" id="adelante" data-o="adelante" title="Adelante" aria-label="Adelante"><svg viewBox="0 0 24 24"><path d="M10 5l7 7-7 7"/></svg></button>
+<button type="button" class="i" data-o="recargar" title="Recargar (Ctrl+R)" aria-label="Recargar"><svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2-5M19 3v5h-5"/></svg></button>
+<input id="d" aria-label="Dirección o búsqueda" placeholder="Escribe una dirección o busca" autocomplete="off" spellcheck="false">
+<button type="button" class="i" id="fav" title="Guardar en favoritos" aria-label="Favorito" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M7 4h10v16l-5-4-5 4z"/></svg></button>
+<button type="button" class="i" data-o="descargas" title="Descargas (Ctrl+J)" aria-label="Descargas"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg></button>
+</form>
+<script>
+const $ = id => document.getElementById(id), d = $('d');
+const enviar = o => window.ipc.postMessage(o);
+let e = null, mostrada = null;
+const actual = () => e?.pestanas.find(p => p.id === e.activa);
+const favoritos = () => JSON.parse(localStorage.favoritos || '[]');
+
+function enfocar() { d.focus(); d.select(); }
+function pintar(nuevo) {
+  e = nuevo;
+  $('pestanas').replaceChildren(...e.pestanas.map(p => {
+    const caja = document.createElement('div'), t = document.createElement('button'), x = document.createElement('button');
+    const nombre = p.titulo || p.url || 'Nueva pestaña';
+    caja.className = 'p' + (p.id === e.activa ? ' on' : '') + (p.cargando ? ' carga' : '');
+    t.className = 't'; t.textContent = t.title = nombre;
+    t.setAttribute('role', 'tab'); t.setAttribute('aria-selected', p.id === e.activa);
+    // mousedown y no click: un repintado entre apretar y soltar se comería el click.
+    t.onmousedown = ev => { ev.preventDefault(); if (ev.button < 2) enviar((ev.button ? 'cerrar ' : 'activar ') + p.id); };
+    t.onclick = ev => { if (!ev.detail) enviar('activar ' + p.id); };
+    x.className = 'i x'; x.title = 'Cerrar (Ctrl+W)'; x.setAttribute('aria-label', 'Cerrar ' + nombre);
+    x.innerHTML = '<svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8"/></svg>';
+    x.onmousedown = ev => { ev.preventDefault(); if (!ev.button) enviar('cerrar ' + p.id); };
+    x.onclick = ev => { if (!ev.detail) enviar('cerrar ' + p.id); };
+    caja.append(t, x);
+    return caja;
+  }));
+  document.body.classList.toggle('max', e.maximizada);
+  $('maximizar').title = e.maximizada ? 'Restaurar' : 'Maximizar';
+  $('actualizar').hidden = !e.version;
+  $('actualizar').disabled = e.actualizando;
+  $('actualizar').textContent = e.actualizando ? 'Descargando…' : 'Actualizar a ' + e.version;
+  $('actualizar').title = 'Se instala y Óxido se vuelve a abrir con tus pestañas';
+  $('atras').disabled = !e.atras;
+  $('adelante').disabled = !e.adelante;
+  const url = actual()?.url ?? '', clave = e.activa + ' ' + url;
+  if (clave !== mostrada) { d.value = url; mostrada = clave; }
+  pintarFav();
+}
+function pintarFav() {
+  const url = actual()?.url;
+  $('fav').disabled = !url;
+  $('fav').setAttribute('aria-pressed', favoritos().some(f => f.url === url));
+}
+$('fav').onclick = () => {
+  const p = actual(), l = favoritos(), r = l.filter(f => f.url !== p.url);
+  if (r.length === l.length) r.push({ url: p.url, titulo: p.titulo || p.url });
+  localStorage.favoritos = JSON.stringify(r);
+  pintarFav();
+};
+document.querySelectorAll('[data-o]').forEach(b => b.onclick = () => enviar(b.dataset.o));
+// Sin barra de título: el borde superior estira y lo vacío de la fila mueve la ventana.
+document.querySelector('nav').addEventListener('mousedown', ev => {
+  if (ev.button) return;
+  if (ev.clientY < 4 && !e?.maximizada) { ev.preventDefault(); ev.stopPropagation(); enviar('estirar'); }
+}, true);
+document.querySelector('nav').onmousemove = ev => ev.currentTarget.style.cursor = ev.clientY < 4 && !e?.maximizada ? 'ns-resize' : '';
+// El arrastre empieza al mover y no al apretar: si no, el sistema se queda con el segundo clic del doble clic.
+let agarre = null;
+$('asa').onmousedown = ev => { agarre = ev.button ? null : [ev.screenX, ev.screenY]; };
+$('asa').ondblclick = () => enviar('maximizar');
+addEventListener('mousemove', ev => {
+  if (!(ev.buttons & 1)) agarre = null;
+  if (agarre && Math.hypot(ev.screenX - agarre[0], ev.screenY - agarre[1]) > 3) { agarre = null; enviar('arrastrar'); }
+});
+$('f').onsubmit = ev => { ev.preventDefault(); if (d.value.trim()) { mostrada = null; enviar('ir ' + d.value); d.blur(); } };
+d.onmouseup = () => { if (d.selectionStart === d.selectionEnd && !d.dataset.dentro) d.select(); d.dataset.dentro = 1; };
+d.onblur = () => delete d.dataset.dentro;
+d.onkeydown = ev => { if (ev.key === 'Escape') { d.value = actual()?.url ?? ''; d.select(); } };
+oncontextmenu = ev => { if (ev.target !== d) ev.preventDefault(); };
+enviar('lista');
+</script>
+</html>

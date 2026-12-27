@@ -1,0 +1,555 @@
+#![windows_subsystem = "windows"]
+
+mod actualizar;
+mod direccion;
+
+use std::{borrow::Cow, fs, io, path::{Path, PathBuf}, time::Duration};
+use tao::{
+    dpi::{LogicalPosition, LogicalSize},
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    window::{Fullscreen, Icon, ResizeDirection, Window, WindowBuilder},
+};
+use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, http::Response};
+
+const ALTO_BARRA: f64 = 88.0;
+const INICIO: &str = "oxido://localhost/inicio";
+const BUSCAR_VERSION: Duration = Duration::from_secs(600);
+const SONDEO: Duration = Duration::from_millis(250);
+
+enum Ev {
+    /// Orden de la barra (de confianza): "comando argumento".
+    Barra(String),
+    /// Atajo de teclado llegado desde una página (no confiable): solo órdenes sin argumento.
+    Atajo(u32, String),
+    Titulo(u32, String),
+    Carga(u32, bool),
+    Abrir(String),
+    VersionNueva(String),
+    InstaladorListo(io::Result<PathBuf>),
+    /// Pulso periódico para notar cambios que nadie avisa (historial, enlaces de otras apps).
+    Pulso,
+}
+
+struct Pestana {
+    id: u32,
+    vista: WebView,
+    titulo: String,
+    url: String,
+    cargando: bool,
+}
+
+struct Navegador {
+    ventana: Window,
+    contexto: WebContext,
+    proxy: EventLoopProxy<Ev>,
+    barra: WebView,
+    pestanas: Vec<Pestana>,
+    activa: u32,
+    siguiente_id: u32,
+    cerradas: Vec<String>,
+    completa: bool,
+    version_nueva: Option<String>,
+    actualizando: bool,
+    ultimo_estado: String,
+    #[cfg(target_os = "linux")]
+    caja: gtk::Fixed,
+}
+
+/// Sirve las páginas internas incluidas en el ejecutable.
+fn con_paginas(b: WebViewBuilder<'_>, primera: bool) -> WebViewBuilder<'_> {
+    // En Linux el protocolo se registra una sola vez por contexto; en Windows, una por vista.
+    if !primera && cfg!(target_os = "linux") {
+        return b;
+    }
+    b.with_custom_protocol("oxido".into(), |_, pedido| {
+        let html = match pedido.uri().path() {
+            "/barra" => include_str!("barra.html"),
+            _ => include_str!("inicio.html"),
+        };
+        Response::builder()
+            .header("Content-Type", "text/html; charset=utf-8")
+            .body(Cow::Borrowed(html.as_bytes()))
+            .unwrap()
+    })
+}
+
+fn es_inicio(url: &str) -> bool {
+    ["oxido://localhost/", "http://oxido.localhost/", "https://oxido.localhost/"].iter().any(|p| url.starts_with(p))
+}
+
+fn marco(ventana: &Window, y: f64, alto: Option<f64>) -> Rect {
+    let t = ventana.inner_size().to_logical::<f64>(ventana.scale_factor());
+    Rect {
+        position: LogicalPosition::new(0.0, y).into(),
+        size: LogicalSize::new(t.width, alto.unwrap_or((t.height - y).max(1.0))).into(),
+    }
+}
+
+impl Navegador {
+    fn actual(&self) -> Option<&Pestana> {
+        self.pestanas.iter().find(|p| p.id == self.activa)
+    }
+
+    fn nueva(&mut self, url: Option<&str>) -> wry::Result<()> {
+        let id = self.siguiente_id;
+        self.siguiente_id += 1;
+        let p = &self.proxy;
+        let (p1, p2, p3, p4) = (p.clone(), p.clone(), p.clone(), p.clone());
+        let b = con_paginas(WebViewBuilder::new_with_web_context(&mut self.contexto), false)
+            .with_url(url.unwrap_or(INICIO))
+            .with_bounds(marco(&self.ventana, ALTO_BARRA, None))
+            .with_background_color((255, 255, 255, 255)) // las páginas sin fondo propio esperan blanco
+            .with_devtools(true)
+            .with_hotkeys_zoom(true)
+            .with_clipboard(true)
+            .with_initialization_script_for_main_only(include_str!("atajos.js"), true)
+            .with_ipc_handler(move |m| {
+                let _ = p1.send_event(Ev::Atajo(id, m.into_body()));
+            })
+            .with_document_title_changed_handler(move |t| {
+                let _ = p2.send_event(Ev::Titulo(id, t));
+            })
+            .with_on_page_load_handler(move |e, _| {
+                let _ = p3.send_event(Ev::Carga(id, matches!(e, PageLoadEvent::Started)));
+            })
+            .with_new_window_req_handler(move |url, f| {
+                // Con tamaño pedido es un popup real (p. ej. iniciar sesión) y necesita a su página madre.
+                if f.size.is_some() {
+                    return NewWindowResponse::Allow;
+                }
+                let _ = p4.send_event(Ev::Abrir(url));
+                NewWindowResponse::Deny
+            });
+        #[cfg(target_os = "linux")]
+        let vista = wry::WebViewBuilderExtUnix::build_gtk(b, &self.caja)?;
+        #[cfg(not(target_os = "linux"))]
+        let vista = b.build_as_child(&self.ventana)?;
+        #[cfg(windows)]
+        if let Err(e) = mostrar_descargas(&vista) {
+            avisar_error(&format!("Esta pestaña no podrá mostrar las descargas: {e}"));
+        }
+        self.pestanas.push(Pestana {
+            id,
+            vista,
+            titulo: String::new(),
+            url: url.unwrap_or(INICIO).into(),
+            cargando: true,
+        });
+        self.activar(id);
+        if url.is_none() {
+            self.enfocar_direccion();
+        }
+        Ok(())
+    }
+
+    fn activar(&mut self, id: u32) {
+        let Some(nueva) = self.pestanas.iter().find(|p| p.id == id) else { return };
+        let _ = nueva.vista.set_bounds(marco(&self.ventana, if self.completa { 0.0 } else { ALTO_BARRA }, None));
+        let _ = nueva.vista.set_visible(true);
+        let _ = nueva.vista.focus();
+        for p in self.pestanas.iter().filter(|p| p.id != id) {
+            let _ = p.vista.set_visible(false);
+        }
+        self.activa = id;
+    }
+
+    /// Devuelve `true` si ya no quedan pestañas.
+    fn cerrar(&mut self, id: u32) -> bool {
+        let Some(i) = self.pestanas.iter().position(|p| p.id == id) else { return false };
+        let p = self.pestanas.remove(i);
+        if !es_inicio(&p.url) {
+            self.cerradas.push(p.url);
+        }
+        if self.activa == id && !self.pestanas.is_empty() {
+            self.activar(self.pestanas[i.min(self.pestanas.len() - 1)].id);
+        }
+        self.pestanas.is_empty()
+    }
+
+    fn mover(&mut self, paso: isize) {
+        if let Some(i) = self.pestanas.iter().position(|p| p.id == self.activa) {
+            let n = self.pestanas.len() as isize;
+            self.activar(self.pestanas[(i as isize + paso).rem_euclid(n) as usize].id);
+        }
+    }
+
+    /// Abre los enlaces que dejaron otras aplicaciones (ver `ser_unico`) y trae la ventana al frente.
+    fn recibir_enlaces(&mut self) -> wry::Result<()> {
+        let Ok(archivos) = fs::read_dir(carpeta_datos().join("enlaces")) else { return Ok(()) };
+        let mut rutas: Vec<_> = archivos.flatten().map(|a| a.path()).collect();
+        rutas.sort();
+        for ruta in rutas {
+            let Ok(url) = fs::read_to_string(&ruta) else { continue };
+            // Si no se pudo borrar se deja para después: abrirlo ahora lo repetiría en cada vuelta.
+            if fs::remove_file(&ruta).is_err() {
+                continue;
+            }
+            self.ventana.set_minimized(false);
+            self.ventana.set_focus();
+            if !url.is_empty() {
+                self.nueva(Some(&direccion::resolver(&url)))?;
+            }
+        }
+        if self.pestanas.is_empty() {
+            self.nueva(None)?;
+        }
+        Ok(())
+    }
+
+    fn descargar_version(&mut self) {
+        let Some(version) = self.version_nueva.clone().filter(|_| !self.actualizando) else { return };
+        self.actualizando = true;
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let carpeta = carpeta_datos().join("actualizacion");
+            let destino = carpeta.join("Instalar Oxido.exe");
+            let listo = fs::create_dir_all(&carpeta)
+                .and_then(|_| actualizar::descargar(&version, &destino))
+                .map(|_| destino);
+            let _ = proxy.send_event(Ev::InstaladorListo(listo));
+        });
+    }
+
+    /// Lanza el instalador, que espera a que Óxido se cierre y lo vuelve a abrir con las mismas pestañas.
+    fn instalar(&self, instalador: &Path) -> io::Result<()> {
+        std::process::Command::new(instalador).args(["/S", "/REABRIR"]).spawn()?;
+        for (i, p) in self.pestanas.iter().filter(|p| !es_inicio(&p.url)).enumerate() {
+            // Si una pestaña no se pudo anotar, no vale la pena frenar la actualización.
+            let _ = fs::write(carpeta_datos().join("enlaces").join(format!("0-{i:04}")), &p.url);
+        }
+        Ok(())
+    }
+
+    fn enfocar_direccion(&self) {
+        let _ = self.barra.focus();
+        let _ = self.barra.evaluate_script("enfocar()");
+    }
+
+    /// Ejecuta una orden. Devuelve `true` si hay que salir.
+    fn orden(&mut self, texto: &str) -> wry::Result<bool> {
+        let (cmd, arg) = texto.split_once(' ').unwrap_or((texto, ""));
+        let id = arg.parse().unwrap_or(self.activa);
+        match cmd {
+            "nueva" => self.nueva(None)?,
+            "cerrar" => return Ok(self.cerrar(id)),
+            "activar" => self.activar(id),
+            "siguiente" => self.mover(1),
+            "anterior" => self.mover(-1),
+            "direccion" => self.enfocar_direccion(),
+            "reabrir" => {
+                if let Some(url) = self.cerradas.pop() {
+                    self.nueva(Some(&url))?;
+                }
+            }
+            "lista" => self.ultimo_estado.clear(),
+            _ => {
+                let Some(p) = self.actual() else { return Ok(false) };
+                match cmd {
+                    "ir" if !arg.trim().is_empty() => {
+                        p.vista.load_url(&direccion::resolver(arg))?;
+                        p.vista.focus()?;
+                    }
+                    "atras" => p.vista.go_back()?,
+                    "adelante" => p.vista.go_forward()?,
+                    "recargar" => p.vista.reload()?,
+                    #[cfg(windows)]
+                    "descargas" => {
+                        use {webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_9, windows_core::Interface};
+                        let w = wry::WebViewExtWindows::webview(&p.vista);
+                        if let Err(e) = w.cast::<ICoreWebView2_9>().and_then(|w| unsafe { w.OpenDefaultDownloadDialog() }) {
+                            avisar_error(&format!("No se pudo abrir la lista de descargas: {e}"));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Lee el estado real de la pestaña activa y repinta la barra solo si algo cambió.
+    fn sincronizar(&mut self) {
+        let Some(p) = self.pestanas.iter_mut().find(|p| p.id == self.activa) else { return };
+        if let Ok(u) = p.vista.url()
+            && !u.is_empty()
+        {
+            p.url = u;
+        }
+        let atras = p.vista.can_go_back().unwrap_or(false);
+        let adelante = p.vista.can_go_forward().unwrap_or(false);
+        let titulo = if p.titulo.is_empty() { "Óxido".into() } else { format!("{} · Óxido", p.titulo) };
+        #[cfg(windows)]
+        let completa = {
+            use wry::WebViewExtWindows;
+            let mut si = Default::default();
+            unsafe { p.vista.webview().ContainsFullScreenElement(&mut si) }.is_ok() && si.as_bool()
+        };
+        #[cfg(not(windows))]
+        let completa = false; // WebKitGTK maneja solo la pantalla completa.
+
+        let pestanas: Vec<_> = self
+            .pestanas
+            .iter()
+            .map(|p| {
+                let url = if es_inicio(&p.url) { "" } else { &p.url };
+                serde_json::json!({"id": p.id, "titulo": p.titulo, "url": url, "cargando": p.cargando})
+            })
+            .collect();
+        let estado = serde_json::json!({
+            "pestanas": pestanas, "activa": self.activa, "atras": atras, "adelante": adelante,
+            "version": self.version_nueva, "actualizando": self.actualizando,
+            "maximizada": self.ventana.is_maximized(),
+        })
+        .to_string();
+        if estado != self.ultimo_estado {
+            self.ventana.set_title(&titulo);
+            let _ = self.barra.evaluate_script(&format!("window.pintar && pintar({estado})"));
+            self.ultimo_estado = estado;
+        }
+        if completa != self.completa {
+            self.completa = completa;
+            self.ventana.set_fullscreen(completa.then_some(Fullscreen::Borderless(None)));
+            let _ = self.barra.set_visible(!completa);
+            self.acomodar();
+        }
+    }
+
+    fn acomodar(&self) {
+        let _ = self.barra.set_bounds(marco(&self.ventana, 0.0, Some(ALTO_BARRA)));
+        if let Some(p) = self.actual() {
+            let _ = p.vista.set_bounds(marco(&self.ventana, if self.completa { 0.0 } else { ALTO_BARRA }, None));
+        }
+    }
+}
+
+fn icono() -> Option<Icon> {
+    // Un anillo cobrizo abierto con un punto verde pátina.
+    let mut px = Vec::with_capacity(64 * 64 * 4);
+    for y in 0..64 {
+        for x in 0..64 {
+            let (dx, dy) = (x as f32 - 31.5, y as f32 - 31.5);
+            let r = dx.hypot(dy);
+            let borde = |d: f32| (d.clamp(0.0, 1.0) * 255.0) as u8;
+            let punto = 10.0 - (dx - 17.0).hypot(dy + 17.0);
+            let hueco = (dx - 17.0).hypot(dy + 17.0) < 14.0;
+            px.extend(if punto > 0.0 {
+                [95, 191, 168, borde(punto)]
+            } else if hueco {
+                [0; 4]
+            } else {
+                [217, 119, 66, borde((r - 15.0).min(29.0 - r))]
+            });
+        }
+    }
+    Icon::from_rgba(px, 64, 64).ok()
+}
+
+fn carpeta_datos() -> PathBuf {
+    std::env::var_os(if cfg!(windows) { "LOCALAPPDATA" } else { "XDG_DATA_HOME" })
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .join("Oxido")
+}
+
+/// Si Óxido ya está abierto le deja el enlace en `enlaces/` y devuelve `None`.
+/// Si no, devuelve el candado, que hay que conservar mientras viva el programa.
+fn ser_unico(datos: &Path, url: Option<&str>) -> io::Result<Option<fs::File>> {
+    let enlaces = datos.join("enlaces");
+    fs::create_dir_all(&enlaces)?;
+    let candado = fs::File::create(datos.join("abierto.lock"))?;
+    match candado.try_lock() {
+        Ok(()) => Ok(Some(candado)),
+        Err(fs::TryLockError::WouldBlock) => {
+            // Se escribe con otro nombre y se renombra para que nunca se lea a medias.
+            let tmp = datos.join(format!("enlace-{}.tmp", std::process::id()));
+            fs::write(&tmp, url.unwrap_or(""))?;
+            fs::rename(tmp, enlaces.join(std::process::id().to_string()))?;
+            Ok(None)
+        }
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+fn iniciar(ventana: Window, proxy: EventLoopProxy<Ev>, url: Option<&str>) -> wry::Result<Navegador> {
+    let mut contexto = WebContext::new(Some(carpeta_datos()));
+    let p = proxy.clone();
+    let b = con_paginas(WebViewBuilder::new_with_web_context(&mut contexto), true)
+        .with_url("oxido://localhost/barra")
+        .with_bounds(marco(&ventana, 0.0, Some(ALTO_BARRA)))
+        .with_background_color((29, 26, 24, 255))
+        .with_clipboard(true)
+        .with_initialization_script(include_str!("atajos.js"))
+        // La barra es la única vista con órdenes completas: que nunca salga de su página.
+        .with_navigation_handler(|u| es_inicio(&u))
+        .with_ipc_handler(move |m| {
+            let _ = p.send_event(Ev::Barra(m.into_body()));
+        });
+    #[cfg(target_os = "linux")]
+    let (barra, caja) = {
+        use gtk::prelude::*;
+        use tao::platform::unix::WindowExtUnix;
+        let caja = gtk::Fixed::new();
+        ventana.default_vbox().unwrap().pack_start(&caja, true, true, 0);
+        caja.show();
+        (wry::WebViewBuilderExtUnix::build_gtk(b, &caja)?, caja)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let barra = b.build_as_child(&ventana)?;
+
+    let mut nav = Navegador {
+        ventana,
+        contexto,
+        proxy,
+        barra,
+        pestanas: vec![],
+        activa: 0,
+        siguiente_id: 1,
+        cerradas: vec![],
+        completa: false,
+        version_nueva: None,
+        actualizando: false,
+        ultimo_estado: String::new(),
+        #[cfg(target_os = "linux")]
+        caja,
+    };
+    // Sin enlace pedido, las pestañas pendientes (o la de inicio) las abre el primer pulso.
+    if url.is_some() {
+        nav.nueva(url)?;
+    }
+    Ok(nav)
+}
+
+/// wry marca cada descarga como "atendida" y eso esconde la ventana de WebView2, incluida la pregunta
+/// de conservar archivos poco comunes, sin la cual la descarga no termina. Este aviso corre después del
+/// de wry y la vuelve a mostrar.
+#[cfg(windows)]
+fn mostrar_descargas(vista: &WebView) -> windows_core::Result<()> {
+    use webview2_com::{DownloadStartingEventHandler, Microsoft::Web::WebView2::Win32::ICoreWebView2_4};
+    use windows_core::Interface;
+    let w: ICoreWebView2_4 = wry::WebViewExtWindows::webview(vista).cast()?;
+    let aviso = DownloadStartingEventHandler::create(Box::new(|_, args| match args {
+        Some(a) => unsafe { a.SetHandled(false) },
+        None => Ok(()),
+    }));
+    unsafe { w.add_DownloadStarting(&aviso, &mut Default::default()) }
+}
+
+fn avisar_error(texto: &str) {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MessageBoxW(v: *mut std::ffi::c_void, texto: *const u16, titulo: *const u16, tipo: u32) -> i32;
+        }
+        let ancho = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        unsafe { MessageBoxW(std::ptr::null_mut(), ancho(texto).as_ptr(), ancho("Óxido").as_ptr(), 0x10) };
+    }
+    #[cfg(not(windows))]
+    eprintln!("{texto}");
+}
+
+fn main() {
+    let url = std::env::args().nth(1).map(|a| direccion::desde_argumento(&a));
+    let _candado = match ser_unico(&carpeta_datos(), url.as_deref()) {
+        Ok(None) => return,
+        Ok(candado) => candado,
+        Err(e) => return avisar_error(&format!("No se pudo usar la carpeta de datos {}: {e}", carpeta_datos().display())),
+    };
+    let bucle = EventLoopBuilder::<Ev>::with_user_event().build();
+    let constructor = WindowBuilder::new()
+        .with_title("Óxido")
+        .with_window_icon(icono())
+        .with_inner_size(LogicalSize::new(1200.0, 780.0))
+        .with_min_inner_size(LogicalSize::new(480.0, 320.0))
+        .with_decorations(false);
+    #[cfg(windows)]
+    let constructor = {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        // La sombra conserva los bordes invisibles para estirar la ventana.
+        constructor.with_taskbar_icon(icono()).with_undecorated_shadow(true)
+    };
+    let ventana = constructor.build(&bucle).expect("no se pudo crear la ventana");
+    let mut nav = match iniciar(ventana, bucle.create_proxy(), url.as_deref()) {
+        Ok(n) => n,
+        Err(e) => {
+            return avisar_error(&format!(
+                "No se pudo iniciar el motor web.\n\nInstala \"WebView2 Runtime\" desde la página de Microsoft y vuelve a abrir Óxido.\n\nDetalle: {e}"
+            ));
+        }
+    };
+
+    // Un hilo y no ControlFlow::WaitUntil, que en Linux no despierta sin otros eventos.
+    let pulso = bucle.create_proxy();
+    std::thread::spawn(move || {
+        while pulso.send_event(Ev::Pulso).is_ok() {
+            std::thread::sleep(SONDEO);
+        }
+    });
+    let version = bucle.create_proxy();
+    std::thread::spawn(move || {
+        loop {
+            if let Some(v) = actualizar::buscar()
+                && version.send_event(Ev::VersionNueva(v)).is_err()
+            {
+                return;
+            }
+            std::thread::sleep(BUSCAR_VERSION);
+        }
+    });
+
+    bucle.run(move |evento, _, flujo| {
+        let _ = &_candado; // vive hasta que termina el programa
+        *flujo = ControlFlow::Wait;
+        let mut salir = Ok(false);
+        match evento {
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => salir = Ok(true),
+            Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }, .. } => {
+                nav.acomodar()
+            }
+            Event::UserEvent(ev) => {
+                match ev {
+                    // Los controles de la ventana solo se aceptan desde la barra, nunca desde una página.
+                    Ev::Barra(o) => match o.as_str() {
+                        "salir" => salir = Ok(true),
+                        "minimizar" => nav.ventana.set_minimized(true),
+                        "maximizar" => nav.ventana.set_maximized(!nav.ventana.is_maximized()),
+                        "arrastrar" => drop(nav.ventana.drag_window()),
+                        "estirar" => drop(nav.ventana.drag_resize_window(ResizeDirection::North)),
+                        "actualizar" => nav.descargar_version(),
+                        _ => salir = nav.orden(&o),
+                    },
+                    // Una página solo puede actuar sobre sí misma y mientras se ve.
+                    Ev::Atajo(id, o) if id == nav.activa && !o.contains(' ') => salir = nav.orden(&o),
+                    Ev::Atajo(..) => {}
+                    Ev::Titulo(id, t) => {
+                        if let Some(p) = nav.pestanas.iter_mut().find(|p| p.id == id) {
+                            p.titulo = t;
+                        }
+                    }
+                    Ev::Carga(id, c) => {
+                        if let Some(p) = nav.pestanas.iter_mut().find(|p| p.id == id) {
+                            p.cargando = c;
+                        }
+                    }
+                    Ev::VersionNueva(v) => nav.version_nueva = Some(v),
+                    Ev::InstaladorListo(r) => match r.and_then(|i| nav.instalar(&i)) {
+                        Ok(()) => salir = Ok(true),
+                        Err(e) => {
+                            nav.actualizando = false;
+                            avisar_error(&format!("No se pudo actualizar. Puedes intentarlo de nuevo.\n\nDetalle: {e}"));
+                        }
+                    },
+                    Ev::Pulso => salir = nav.recibir_enlaces().map(|_| false),
+                    Ev::Abrir(url) => salir = nav.nueva(Some(&url)).map(|_| false),
+                }
+                nav.sincronizar();
+            }
+            _ => {}
+        }
+        match salir {
+            Ok(true) => *flujo = ControlFlow::Exit,
+            Ok(false) => {}
+            Err(e) => avisar_error(&format!("Algo falló: {e}")),
+        }
+    });
+}
