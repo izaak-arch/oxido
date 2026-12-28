@@ -6,6 +6,9 @@ Navegador de escritorio escrito en Rust. En Windows usa el motor WebView2 (Chrom
 Abre `Instalar Oxido.exe`. Se quita desde Configuración > Aplicaciones.
 Los datos (sesiones, favoritos) se guardan en `%LOCALAPPDATA%\Oxido`.
 
+## Segundo plano
+Al cerrar la ventana, Óxido sigue abierto y lo que suena continúa. Un clic en su icono junto al reloj la vuelve a abrir; clic derecho > Salir de Óxido lo cierra del todo. Cerrar la última pestaña también lo cierra.
+
 ## Atajos
 | Tecla | Acción |
 |---|---|

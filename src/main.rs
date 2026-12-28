@@ -41,6 +41,11 @@ enum Ev {
     Abrir(String),
     VersionNueva(String),
     InstaladorListo(io::Result<PathBuf>),
+    /// Volver a la ventana o salir del todo, pedido desde el icono junto al reloj.
+    #[cfg(windows)]
+    Mostrar,
+    #[cfg(windows)]
+    Salir,
     /// Pulso periódico para notar cambios que nadie avisa (historial, enlaces de otras apps).
     Pulso,
 }
@@ -76,6 +81,8 @@ struct Navegador {
     /// Alto que ocupa la lista de sugerencias bajo la barra.
     alto_lista: f64,
     ultimo_estado: String,
+    #[cfg(windows)]
+    bandeja: Option<tray_icon::TrayIcon>,
     #[cfg(target_os = "linux")]
     caja: gtk::Fixed,
 }
@@ -243,6 +250,30 @@ impl Navegador {
         }
     }
 
+    /// Esconde la ventana sin cerrar las pestañas, para que siga lo que esté sonando.
+    /// Devuelve `true` si hay que salir de verdad: sin icono junto al reloj no habría cómo cerrarlo después.
+    fn esconder(&self) -> bool {
+        #[cfg(windows)]
+        if self.bandeja.is_none() {
+            return true;
+        }
+        self.ventana.set_visible(false);
+        // Como una pestaña de fondo: el sonido sigue, pero no se gasta en dibujar la página.
+        if let Some(p) = self.actual() {
+            let _ = p.vista.set_visible(false);
+        }
+        false
+    }
+
+    fn mostrar(&mut self) {
+        if !self.ventana.is_visible() {
+            self.ventana.set_visible(true);
+            self.activar(self.activa);
+        }
+        self.ventana.set_minimized(false);
+        self.ventana.set_focus();
+    }
+
     /// Abre los enlaces que dejaron otras aplicaciones (ver `ser_unico`) y trae la ventana al frente.
     fn recibir_enlaces(&mut self) -> wry::Result<()> {
         let Ok(archivos) = fs::read_dir(carpeta_datos().join("enlaces")) else { return Ok(()) };
@@ -254,8 +285,7 @@ impl Navegador {
             if fs::remove_file(&ruta).is_err() {
                 continue;
             }
-            self.ventana.set_minimized(false);
-            self.ventana.set_focus();
+            self.mostrar();
             if !url.is_empty() {
                 self.nueva(Some(&direccion::resolver(&url)))?;
             }
@@ -582,7 +612,8 @@ impl Navegador {
     }
 }
 
-fn icono() -> Option<Icon> {
+const LADO_ICONO: u32 = 64;
+fn dibujar_icono() -> Vec<u8> {
     // Un anillo cobrizo abierto con un punto verde pátina.
     let mut px = Vec::with_capacity(64 * 64 * 4);
     for y in 0..64 {
@@ -601,7 +632,35 @@ fn icono() -> Option<Icon> {
             });
         }
     }
-    Icon::from_rgba(px, 64, 64).ok()
+    px
+}
+fn icono() -> Option<Icon> {
+    Icon::from_rgba(dibujar_icono(), LADO_ICONO, LADO_ICONO).ok()
+}
+
+/// El icono junto al reloj: un clic abre la ventana y el clic derecho permite salir del todo.
+#[cfg(windows)]
+fn crear_bandeja(proxy: &EventLoopProxy<Ev>) -> Result<tray_icon::TrayIcon, Box<dyn std::error::Error>> {
+    use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent, menu::{Menu, MenuEvent, MenuItem}};
+    let (p1, p2) = (proxy.clone(), proxy.clone());
+    TrayIconEvent::set_event_handler(Some(move |e| {
+        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+            let _ = p1.send_event(Ev::Mostrar);
+        }
+    }));
+    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
+        let _ = p2.send_event(if e.id.as_ref() == "salir" { Ev::Salir } else { Ev::Mostrar });
+    })));
+    let menu = Menu::with_items(&[
+        &MenuItem::with_id("abrir", "Abrir Óxido", true, None),
+        &MenuItem::with_id("salir", "Salir de Óxido", true, None),
+    ])?;
+    Ok(TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
+        .with_tooltip("Óxido")
+        .with_icon(tray_icon::Icon::from_rgba(dibujar_icono(), LADO_ICONO, LADO_ICONO)?)
+        .build()?)
 }
 
 fn carpeta_datos() -> PathBuf {
@@ -656,6 +715,8 @@ fn iniciar(ventana: Window, proxy: EventLoopProxy<Ev>, url: Option<&str>) -> wry
     let barra = b.build_as_child(&ventana)?;
 
     let mut nav = Navegador {
+        #[cfg(windows)]
+        bandeja: crear_bandeja(&proxy).ok(),
         ventana,
         contexto,
         proxy,
@@ -767,7 +828,7 @@ fn main() {
         *flujo = ControlFlow::Wait;
         let mut salir = Ok(false);
         match evento {
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => salir = Ok(true),
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => salir = Ok(nav.esconder()),
             Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }, .. } => {
                 nav.acomodar()
             }
@@ -775,7 +836,7 @@ fn main() {
                 match ev {
                     // Los controles de la ventana solo se aceptan desde la barra, nunca desde una página.
                     Ev::Barra(o) => match o.as_str() {
-                        "salir" => salir = Ok(true),
+                        "salir" => salir = Ok(nav.esconder()),
                         "minimizar" => nav.ventana.set_minimized(true),
                         "maximizar" => nav.ventana.set_maximized(!nav.ventana.is_maximized()),
                         "arrastrar" => drop(nav.ventana.drag_window()),
@@ -834,6 +895,10 @@ fn main() {
                     Ev::Similares(n, l) => {
                         let _ = nav.barra.evaluate_script(&format!("similares({n}, {})", serde_json::Value::from(l)));
                     }
+                    #[cfg(windows)]
+                    Ev::Mostrar => nav.mostrar(),
+                    #[cfg(windows)]
+                    Ev::Salir => salir = Ok(true),
                     Ev::Pulso => {
                         if nav.guardado.elapsed() > Duration::from_secs(10) {
                             nav.guardar_historial();
@@ -849,6 +914,9 @@ fn main() {
         match salir {
             Ok(true) => {
                 nav.guardar_historial();
+                // Sin esto el icono queda junto al reloj hasta pasarle el mouse por encima.
+                #[cfg(windows)]
+                drop(nav.bandeja.take());
                 *flujo = ControlFlow::Exit
             }
             Ok(false) => {}

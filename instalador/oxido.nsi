@@ -60,7 +60,7 @@ VIAddVersionKey "LegalCopyright" ""
       Sleep 500
       ${Continue}
     ${EndIf}
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Óxido está abierto. Ciérralo y pulsa Reintentar." /SD IDCANCEL IDRETRY +2
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Óxido está abierto, quizás en segundo plano. Haz clic derecho en su icono junto al reloj, elige Salir de Óxido y pulsa Reintentar." /SD IDCANCEL IDRETRY +2
     Abort "Cancelado: Óxido seguía abierto."
   ${Loop}
 !macroend
