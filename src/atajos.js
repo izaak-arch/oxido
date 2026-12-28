@@ -1,4 +1,4 @@
-// shortcut: no funciona con el foco dentro de un iframe; pasar a AcceleratorKeyPressed de WebView2 si molesta.
+// En Windows las páginas usan antes motor::atajos (main.rs), que tiene la misma lista; esto queda para la barra.
 addEventListener('keydown', e => {
   if (!e.isTrusted || e.altKey) return;
   const k = e.key.toLowerCase();
@@ -6,7 +6,8 @@ addEventListener('keydown', e => {
     : !(e.ctrlKey || e.metaKey) ? null
     : k === 'tab' ? (e.shiftKey ? 'anterior' : 'siguiente')
     : e.shiftKey ? (k === 't' ? 'reabrir' : null)
-    : { t: 'nueva', w: 'cerrar', l: 'direccion', r: 'recargar', j: 'descargas' }[k];
+    : /^[1-9]$/.test(k) ? 'pestana' + k
+    : { t: 'nueva', w: 'cerrar', l: 'direccion', r: 'recargar', j: 'descargas', d: 'favorito' }[k];
   if (!o) return;
   e.preventDefault();
   e.stopImmediatePropagation();

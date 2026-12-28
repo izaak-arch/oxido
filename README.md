@@ -18,6 +18,8 @@ Al cerrar la ventana, Óxido sigue abierto y lo que suena continúa. Un clic en 
 | Ctrl+L | Ir a la barra |
 | Ctrl+R o F5 | Recargar |
 | Ctrl+J | Descargas |
+| Ctrl+D | Guardar en favoritos |
+| Ctrl+1 a Ctrl+9 | Ir a una pestaña (9: la última) |
 | Clic con la rueda en una pestaña | Cerrarla |
 
 ## Compilar
@@ -34,6 +36,10 @@ Instalador (requiere NSIS), desde `instalador/`: `makensis -DVERSION=<versión> 
 1. Subir `version` en `Cargo.toml`.
 2. Ejecutar `bash instalador/compilar-en-linux.sh`, que deja el instalador y `version.txt` en `publicado/`.
 3. Subir todo junto a `main`. Óxido revisa `version.txt` al abrirse y cada 10 minutos.
+
+## Ajustes
+`src/ajustes.rs` guarda lo elegido en `ajustes.json`; la página es `src/ajustes.html`. Las pestañas abiertas quedan en `sesion.json`.
+"No preguntar si conservo los programas que bajo" apaga SmartScreen en todas las vistas, porque WebView2 no permite apagar solo la pregunta de las descargas. Viene desactivado.
 
 ## Extensiones
 Acepta extensiones de Chrome (Manifest V3) desde la Chrome Web Store, una carpeta, un `.zip` o un `.crx`. El código está en `src/extensiones.rs` y su página en `src/extensiones.html`. Se guardan en `%LOCALAPPDATA%\Oxido\extensiones`.

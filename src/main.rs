@@ -1,12 +1,14 @@
 #![windows_subsystem = "windows"]
 
 mod actualizar;
+mod ajustes;
 mod direccion;
 mod extensiones;
 mod historial;
 
 use std::{borrow::Cow, fs, io, path::{Path, PathBuf}, rc::Rc, time::{Duration, Instant}};
 use extensiones::Extensiones;
+use ajustes::Ajustes;
 use historial::Historial;
 use tao::{
     dpi::{LogicalPosition, LogicalSize},
@@ -19,6 +21,9 @@ use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBu
 const ALTO_BARRA: f64 = 88.0;
 const INICIO: &str = "oxido://localhost/inicio";
 const EXTENSIONES: &str = "oxido://localhost/extensiones";
+const AJUSTES: &str = "oxido://localhost/ajustes";
+#[cfg(windows)]
+const DORMIR: Duration = Duration::from_secs(600);
 const BUSCAR_VERSION: Duration = Duration::from_secs(600);
 const SONDEO: Duration = Duration::from_millis(250);
 
@@ -46,6 +51,9 @@ enum Ev {
     Mostrar,
     #[cfg(windows)]
     Salir,
+    /// Opción elegida en el menú de una pestaña: la misma orden que mandaría la barra.
+    #[cfg(windows)]
+    Menu(String),
     /// Pulso periódico para notar cambios que nadie avisa (historial, enlaces de otras apps).
     Pulso,
 }
@@ -58,6 +66,10 @@ struct Pestana {
     /// Última dirección anotada en el historial.
     anotada: String,
     cargando: bool,
+    /// Pestaña recuperada que todavía no se mira: su dirección se carga al activarla.
+    pendiente: bool,
+    /// Última vez que se vio.
+    vista_el: Instant,
 }
 
 struct Navegador {
@@ -77,6 +89,9 @@ struct Navegador {
     /// Id elegido en la tienda; se descarga cuando la página de extensiones ya puede mostrar el resultado.
     de_tienda: Option<String>,
     historial: Historial,
+    ajustes: Ajustes,
+    /// Lo último escrito en `sesion.json`.
+    sesion: String,
     guardado: Instant,
     /// Alto que ocupa la lista de sugerencias bajo la barra.
     alto_lista: f64,
@@ -104,6 +119,7 @@ fn con_paginas(b: WebViewBuilder<'_>, primera: bool) -> WebViewBuilder<'_> {
         let html = match pedido.uri().path() {
             "/barra" => include_str!("barra.html"),
             "/extensiones" => include_str!("extensiones.html"),
+            "/ajustes" => include_str!("ajustes.html"),
             _ => include_str!("inicio.html"),
         };
         Response::builder()
@@ -113,6 +129,12 @@ fn con_paginas(b: WebViewBuilder<'_>, primera: bool) -> WebViewBuilder<'_> {
             .body(Cow::Borrowed(html.as_bytes()))
             .unwrap()
     })
+}
+
+/// Lo único que una página puede pedir. El resto de las órdenes son de la barra.
+fn es_atajo(o: &str) -> bool {
+    ["nueva", "cerrar", "direccion", "recargar", "descargas", "favorito", "siguiente", "anterior", "reabrir"].contains(&o)
+        || o.strip_prefix("pestana").is_some_and(|n| n.len() == 1)
 }
 
 fn es_inicio(url: &str) -> bool {
@@ -158,12 +180,20 @@ impl Navegador {
     }
 
     fn nueva(&mut self, url: Option<&str>) -> wry::Result<()> {
+        let id = self.agregar(url.unwrap_or(INICIO), String::new(), false)?;
+        self.activar(id);
+        if url.is_none() {
+            self.enfocar_direccion();
+        }
+        Ok(())
+    }
+
+    fn agregar(&mut self, url: &str, titulo: String, pendiente: bool) -> wry::Result<u32> {
         let id = self.siguiente_id;
         self.siguiente_id += 1;
         let p = &self.proxy;
         let (p1, p2, p3, p4) = (p.clone(), p.clone(), p.clone(), p.clone());
         let b = con_paginas(WebViewBuilder::new_with_web_context(&mut self.contexto), false)
-            .with_url(url.unwrap_or(INICIO))
             .with_bounds(marco(&self.ventana, ALTO_BARRA, None))
             .with_background_color((255, 255, 255, 255)) // las páginas sin fondo propio esperan blanco
             .with_devtools(true)
@@ -194,6 +224,7 @@ impl Navegador {
                 let _ = p4.send_event(Ev::Abrir(url));
                 NewWindowResponse::Deny
             });
+        let b = if pendiente { b.with_visible(false) } else { b.with_url(url) };
         #[cfg(target_os = "linux")]
         let vista = wry::WebViewBuilderExtUnix::build_gtk(b, &self.caja)?;
         #[cfg(not(target_os = "linux"))]
@@ -203,23 +234,33 @@ impl Navegador {
             avisar_error(&format!("Esta pestaña no podrá mostrar las descargas: {e}"));
         }
         #[cfg(windows)]
-        apilar(&vista, false);
+        {
+            apilar(&vista, false);
+            motor::avisos(&vista, !self.ajustes.sin_avisos);
+            motor::atajos(&vista, id, self.proxy.clone());
+        }
         self.pestanas.push(Pestana {
             id,
             vista,
-            titulo: String::new(),
-            url: url.unwrap_or(INICIO).into(),
+            titulo,
+            url: url.into(),
             anotada: String::new(),
-            cargando: true,
+            cargando: !pendiente,
+            pendiente,
+            vista_el: Instant::now(),
         });
-        self.activar(id);
-        if url.is_none() {
-            self.enfocar_direccion();
-        }
-        Ok(())
+        Ok(id)
     }
 
     fn activar(&mut self, id: u32) {
+        if let Some(p) = self.pestanas.iter_mut().find(|p| p.id == self.activa) {
+            p.vista_el = Instant::now();
+        }
+        let Some(nueva) = self.pestanas.iter_mut().find(|p| p.id == id) else { return };
+        if std::mem::take(&mut nueva.pendiente) {
+            nueva.cargando = true;
+            let _ = nueva.vista.load_url(&nueva.url);
+        }
         let Some(nueva) = self.pestanas.iter().find(|p| p.id == id) else { return };
         let _ = nueva.vista.set_bounds(self.marco_pagina());
         let _ = nueva.vista.set_visible(true);
@@ -252,17 +293,91 @@ impl Navegador {
 
     /// Esconde la ventana sin cerrar las pestañas, para que siga lo que esté sonando.
     /// Devuelve `true` si hay que salir de verdad: sin icono junto al reloj no habría cómo cerrarlo después.
-    fn esconder(&self) -> bool {
+    fn esconder(&mut self) -> bool {
+        if !self.ajustes.fondo {
+            return true;
+        }
         #[cfg(windows)]
         if self.bandeja.is_none() {
             return true;
         }
         self.ventana.set_visible(false);
         // Como una pestaña de fondo: el sonido sigue, pero no se gasta en dibujar la página.
-        if let Some(p) = self.actual() {
+        if let Some(p) = self.pestanas.iter_mut().find(|p| p.id == self.activa) {
             let _ = p.vista.set_visible(false);
+            p.vista_el = Instant::now();
         }
         false
+    }
+
+    /// Pausa las pestañas que llevan rato sin verse y no están sonando. Despiertan solas al mostrarse.
+    #[cfg(windows)]
+    fn dormir(&mut self) {
+        if !self.ajustes.dormir {
+            return;
+        }
+        let oculta = !self.ventana.is_visible();
+        for p in self.pestanas.iter_mut().filter(|p| !p.pendiente && (oculta || p.id != self.activa) && p.vista_el.elapsed() > DORMIR) {
+            // Si no se puede ahora, se vuelve a intentar en otros 10 minutos.
+            p.vista_el = Instant::now();
+            if !motor::suena(&p.vista) {
+                motor::dormir(&p.vista);
+            }
+        }
+    }
+
+    /// Deja escritas las pestañas abiertas para la próxima vez. Al actualizar se guardan siempre.
+    fn guardar_sesion(&mut self) {
+        let mut v = serde_json::json!({"activa": 0, "pestanas": []});
+        if self.ajustes.recuperar || self.actualizando {
+            for p in &self.pestanas {
+                let url = if p.pendiente { p.url.clone() } else { p.vista.url().unwrap_or_default() };
+                if url.is_empty() || url == "about:blank" || es_inicio(&url) || url.starts_with("chrome-extension:") {
+                    continue;
+                }
+                let l = v["pestanas"].as_array_mut().unwrap();
+                l.push(serde_json::json!({"u": url, "t": p.titulo}));
+                if p.id == self.activa {
+                    v["activa"] = (l.len() - 1).into();
+                }
+            }
+        }
+        let texto = v.to_string();
+        if texto != self.sesion {
+            let (ruta, tmp) = (carpeta_datos().join("sesion.json"), carpeta_datos().join("sesion.tmp"));
+            match fs::write(&tmp, &texto).and_then(|_| fs::rename(tmp, ruta)) {
+                Ok(()) => self.sesion = texto,
+                Err(e) => eprintln!("no se pudieron guardar las pestañas: {e}"),
+            }
+        }
+    }
+
+    fn recuperar_sesion(&mut self, activar: bool) -> wry::Result<()> {
+        let v: serde_json::Value = fs::read(carpeta_datos().join("sesion.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut ids = vec![];
+        for p in v["pestanas"].as_array().into_iter().flatten() {
+            if let Some(u) = p["u"].as_str() {
+                ids.push(self.agregar(u, p["t"].as_str().unwrap_or_default().into(), true)?);
+            }
+        }
+        if activar && !ids.is_empty() {
+            self.activar(ids[(v["activa"].as_u64().unwrap_or(0) as usize).min(ids.len() - 1)]);
+        }
+        Ok(())
+    }
+
+    /// Menú del clic derecho sobre una pestaña.
+    #[cfg(windows)]
+    fn menu(&self, id: u32) {
+        use tao::platform::windows::WindowExtWindows;
+        use tray_icon::menu::{ContextMenu, Menu, MenuItem};
+        let Some(p) = self.pestanas.iter().find(|p| p.id == id) else { return };
+        let voz = if motor::muda(&p.vista) { "Activar sonido" } else { "Silenciar" };
+        let menu = Menu::new();
+        for (orden, texto) in [("recargar", "Recargar"), ("duplicar", "Duplicar"), ("silenciar", voz), ("otras", "Cerrar las demás"), ("cerrar", "Cerrar")] {
+            let _ = menu.append(&MenuItem::with_id(format!("{orden} {id}"), texto, orden != "otras" || self.pestanas.len() > 1, None));
+        }
+        unsafe { menu.show_context_menu_for_hwnd(self.ventana.hwnd(), None) };
     }
 
     fn mostrar(&mut self) {
@@ -313,16 +428,12 @@ impl Navegador {
     /// Lanza el instalador, que espera a que Óxido se cierre y lo vuelve a abrir con las mismas pestañas.
     fn instalar(&self, instalador: &Path) -> io::Result<()> {
         std::process::Command::new(instalador).args(["/S", "/REABRIR"]).spawn()?;
-        for (i, p) in self.pestanas.iter().filter(|p| !es_inicio(&p.url) && !p.url.starts_with("chrome-extension:")).enumerate() {
-            // Si una pestaña no se pudo anotar, no vale la pena frenar la actualización.
-            let _ = fs::write(carpeta_datos().join("enlaces").join(format!("0-{i:04}")), &p.url);
-        }
         Ok(())
     }
 
     /// Anota en el historial la página de una pestaña, si cambió, o su título nuevo.
     fn anotar(&mut self, id: u32) {
-        let Some(p) = self.pestanas.iter_mut().find(|p| p.id == id) else { return };
+        let Some(p) = self.pestanas.iter_mut().find(|p| p.id == id && !p.pendiente) else { return };
         let Ok(url) = p.vista.url() else { return };
         let nueva = p.anotada != url;
         self.historial.visitar(&url, &p.titulo, nueva);
@@ -331,6 +442,7 @@ impl Navegador {
 
     fn guardar_historial(&mut self) {
         self.guardado = Instant::now();
+        self.guardar_sesion();
         // Perder el historial no debe interrumpir la navegación.
         if let Err(e) = self.historial.guardar() {
             eprintln!("no se pudo guardar el historial: {e}");
@@ -355,11 +467,26 @@ impl Navegador {
             "olvidar" => self.olvidar(arg),
             "borrar" => self.historial.borrar(),
             "similares" => self.historial.poner_similares(arg == "si"),
+            "ajuste" => {
+                let (nombre, valor) = arg.split_once(' ').unwrap_or((arg, ""));
+                if let Err(e) = self.ajustes.poner(nombre, valor == "si") {
+                    avisar_error(&format!("No se pudo guardar el ajuste: {e}"));
+                }
+                #[cfg(windows)]
+                if nombre == "sin_avisos" {
+                    // SmartScreen solo se apaga si todas las vistas están de acuerdo.
+                    for v in self.pestanas.iter().map(|p| &p.vista).chain([&self.barra]) {
+                        motor::avisos(v, !self.ajustes.sin_avisos);
+                    }
+                }
+            }
             _ => return Ok(()),
         }
         // Solo a la propia página: si ya navegó a otra, el historial no sale de aquí.
         if let Some(p) = self.pestanas.iter().find(|p| p.id == id && p.vista.url().is_ok_and(|u| es_inicio(&u))) {
-            p.vista.evaluate_script(&format!("window.recibir && recibir({})", self.historial.resumen()))?;
+            let mut v = self.historial.resumen();
+            v["ajustes"] = self.ajustes.json();
+            p.vista.evaluate_script(&format!("window.recibir && recibir({v})"))?;
         }
         Ok(())
     }
@@ -488,6 +615,53 @@ impl Navegador {
                 }
             }
             "lista" => self.ultimo_estado.clear(),
+            "favorito" => self.barra.evaluate_script("$('fav').click()")?,
+            "ajustes" => match self.pestanas.iter().find(|p| es_inicio(&p.url) && p.url.ends_with("/ajustes")).map(|p| p.id) {
+                Some(id) => self.activar(id),
+                None => self.nueva(Some(AJUSTES))?,
+            },
+            // "id lugar": la pestaña arrastrada queda en ese lugar.
+            "colocar" => {
+                let mut n = arg.split(' ').map(|n| n.parse::<usize>().ok());
+                if let (Some(Some(id)), Some(Some(a))) = (n.next(), n.next())
+                    && let Some(de) = self.pestanas.iter().position(|p| p.id as usize == id)
+                {
+                    let p = self.pestanas.remove(de);
+                    self.pestanas.insert(a.min(self.pestanas.len()), p);
+                }
+            }
+            "duplicar" => {
+                if let Some(url) = self.pestanas.iter().find(|p| p.id == id).map(|p| p.url.clone()) {
+                    self.nueva(Some(&url))?;
+                }
+            }
+            "otras" => {
+                self.activar(id);
+                for otra in self.pestanas.iter().map(|p| p.id).filter(|x| *x != id).collect::<Vec<_>>() {
+                    self.cerrar(otra);
+                }
+            }
+            #[cfg(windows)]
+            "silenciar" => {
+                if let Some(p) = self.pestanas.iter().find(|p| p.id == id) {
+                    motor::silenciar(&p.vista, !motor::muda(&p.vista));
+                }
+            }
+            #[cfg(windows)]
+            "menu" => self.menu(id),
+            _ if cmd.strip_prefix("pestana").is_some_and(|n| n.parse::<usize>().is_ok()) => {
+                let n: usize = cmd["pestana".len()..].parse().unwrap_or(1);
+                // Como en los demás navegadores, el 9 es siempre la última.
+                let p = if n == 9 { self.pestanas.last() } else { self.pestanas.get(n.wrapping_sub(1)) };
+                if let Some(id) = p.map(|p| p.id) {
+                    self.activar(id);
+                }
+            }
+            "recargar" => {
+                if let Some(p) = self.pestanas.iter().find(|p| p.id == id && !p.pendiente) {
+                    p.vista.reload()?;
+                }
+            }
             "extensiones" => match self.pestanas.iter().find(|p| es_extensiones(&p.url)).map(|p| p.id) {
                 Some(id) => self.activar(id),
                 None => self.nueva(Some(EXTENSIONES))?,
@@ -534,7 +708,6 @@ impl Navegador {
                     }
                     "atras" => p.vista.go_back()?,
                     "adelante" => p.vista.go_forward()?,
-                    "recargar" => p.vista.reload()?,
                     #[cfg(windows)]
                     "descargas" => {
                         use {webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_9, windows_core::Interface};
@@ -575,14 +748,18 @@ impl Navegador {
             .iter()
             .map(|p| {
                 let url = if es_inicio(&p.url) { "" } else { &p.url };
-                serde_json::json!({"id": p.id, "titulo": p.titulo, "url": url, "cargando": p.cargando})
+                #[cfg(windows)]
+                let (icono, suena, muda) = (motor::icono(&p.vista), motor::suena(&p.vista), motor::muda(&p.vista));
+                #[cfg(not(windows))]
+                let (icono, suena, muda) = ("", false, false);
+                serde_json::json!({"id": p.id, "titulo": p.titulo, "url": url, "cargando": p.cargando, "icono": icono, "suena": suena, "muda": muda})
             })
             .collect();
         let estado = serde_json::json!({
             "pestanas": pestanas, "activa": self.activa, "atras": atras, "adelante": adelante,
             "tienda": self.actual().is_some_and(|p| direccion::extension_de_tienda(&p.url).is_some()),
             "version": self.version_nueva, "actualizando": self.actualizando,
-            "maximizada": self.ventana.is_maximized(),
+            "maximizada": self.ventana.is_maximized(), "fondo": self.ajustes.fondo,
         })
         .to_string();
         if estado != self.ultimo_estado {
@@ -649,7 +826,11 @@ fn crear_bandeja(proxy: &EventLoopProxy<Ev>) -> Result<tray_icon::TrayIcon, Box<
         }
     }));
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
-        let _ = p2.send_event(if e.id.as_ref() == "salir" { Ev::Salir } else { Ev::Mostrar });
+        let _ = p2.send_event(match e.id.as_ref() {
+            "salir" => Ev::Salir,
+            "abrir" => Ev::Mostrar,
+            otra => Ev::Menu(otra.into()),
+        });
     })));
     let menu = Menu::with_items(&[
         &MenuItem::with_id("abrir", "Abrir Óxido", true, None),
@@ -732,17 +913,130 @@ fn iniciar(ventana: Window, proxy: EventLoopProxy<Ev>, url: Option<&str>) -> wry
         por_aceptar: None,
         de_tienda: None,
         historial: Historial::abrir(carpeta_datos().join("historial.json")),
+        ajustes: Ajustes::abrir(carpeta_datos().join("ajustes.json")),
+        sesion: String::new(),
         guardado: Instant::now(),
         alto_lista: 0.0,
         ultimo_estado: String::new(),
         #[cfg(target_os = "linux")]
         caja,
     };
+    #[cfg(windows)]
+    motor::avisos(&nav.barra, !nav.ajustes.sin_avisos);
+    nav.recuperar_sesion(url.is_none())?;
     // Sin enlace pedido, las pestañas pendientes (o la de inicio) las abre el primer pulso.
     if url.is_some() {
         nav.nueva(url)?;
     }
     Ok(nav)
+}
+
+/// Lo que wry no ofrece del motor. Si el WebView2 instalado es viejo y le falta algo, simplemente no se usa.
+#[cfg(windows)]
+mod motor {
+    use super::{Ev, EventLoopProxy, WebView};
+    use webview2_com::{AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::*, TrySuspendCompletedHandler, take_pwstr};
+    use windows_core::{BOOL, Interface, PWSTR};
+    use wry::WebViewExtWindows;
+
+    fn como<T: Interface>(v: &WebView) -> Option<T> {
+        v.webview().cast().ok()
+    }
+    /// SmartScreen: páginas falsas y descargas poco conocidas. Vale desde la próxima página o descarga.
+    pub fn avisos(v: &WebView, si: bool) {
+        unsafe {
+            if let Ok(a) = v.webview().Settings().and_then(|s| s.cast::<ICoreWebView2Settings8>()) {
+                let _ = a.SetIsReputationCheckingRequired(si);
+            }
+        }
+    }
+    pub fn suena(v: &WebView) -> bool {
+        let mut si = BOOL::default();
+        como::<ICoreWebView2_8>(v).is_some_and(|w| unsafe { w.IsDocumentPlayingAudio(&mut si) }.is_ok() && si.as_bool())
+    }
+    pub fn muda(v: &WebView) -> bool {
+        let mut si = BOOL::default();
+        como::<ICoreWebView2_8>(v).is_some_and(|w| unsafe { w.IsMuted(&mut si) }.is_ok() && si.as_bool())
+    }
+    pub fn silenciar(v: &WebView, si: bool) {
+        if let Some(w) = como::<ICoreWebView2_8>(v) {
+            let _ = unsafe { w.SetIsMuted(si) };
+        }
+    }
+    pub fn icono(v: &WebView) -> String {
+        let mut t = PWSTR::null();
+        match como::<ICoreWebView2_15>(v) {
+            Some(w) if unsafe { w.FaviconUri(&mut t) }.is_ok() => take_pwstr(t),
+            _ => String::new(),
+        }
+    }
+    pub fn dormir(v: &WebView) {
+        if let Some(w) = como::<ICoreWebView2_3>(v) {
+            let _ = unsafe { w.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())))) };
+        }
+    }
+    /// Los atajos también con el foco dentro de un video o marco, donde `atajos.js` no llega.
+    pub fn atajos(v: &WebView, id: u32, proxy: EventLoopProxy<Ev>) {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetKeyState(tecla: i32) -> i16;
+        }
+        let aviso = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            let Some(a) = args else { return Ok(()) };
+            let (mut tipo, mut tecla) = (Default::default(), 0);
+            unsafe {
+                a.KeyEventKind(&mut tipo)?;
+                a.VirtualKey(&mut tecla)?;
+            }
+            let baja = |t| unsafe { GetKeyState(t) < 0 };
+            if tipo == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                && let Some(o) = super::atajo(tecla, baja(0x11), baja(0x10), baja(0x12))
+            {
+                unsafe { a.SetHandled(true)? };
+                let _ = proxy.send_event(Ev::Atajo(id, o));
+            }
+            Ok(())
+        }));
+        let _ = unsafe { v.controller().add_AcceleratorKeyPressed(&aviso, &mut Default::default()) };
+    }
+}
+
+/// Orden para una tecla de Windows. Con Alt no: en teclados en español, Ctrl+Alt es AltGr.
+#[cfg(any(windows, test))]
+fn atajo(tecla: u32, ctrl: bool, shift: bool, alt: bool) -> Option<String> {
+    let orden = match (char::from_u32(tecla)?, ctrl, shift) {
+        _ if alt => return None,
+        ('\u{74}', false, false) => "recargar", // F5
+        ('\t', true, false) => "siguiente",
+        ('\t', true, true) => "anterior",
+        ('T', true, true) => "reabrir",
+        ('T', true, false) => "nueva",
+        ('W', true, false) => "cerrar",
+        ('L', true, false) => "direccion",
+        ('R', true, false) => "recargar",
+        ('J', true, false) => "descargas",
+        ('D', true, false) => "favorito",
+        (n @ '1'..='9', true, false) => return Some(format!("pestana{n}")),
+        _ => return None,
+    };
+    Some(orden.into())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn atajos() {
+        let a = |t, c, s, x| super::atajo(t, c, s, x);
+        assert_eq!(a(0x54, true, false, false).as_deref(), Some("nueva"));
+        assert_eq!(a(0x54, true, true, false).as_deref(), Some("reabrir"));
+        assert_eq!(a(0x39, true, false, false).as_deref(), Some("pestana9"));
+        assert_eq!(a(0x74, false, false, false).as_deref(), Some("recargar"));
+        assert!(super::es_atajo("nueva") && super::es_atajo("pestana3") && !super::es_atajo("otras") && !super::es_atajo("cerrar 2"));
+        // AltGr+2 escribe @, la T sola escribe una t y Ctrl+F es del motor.
+        for x in [a(0x32, true, false, true), a(0x54, false, false, false), a(0x46, true, false, false)] {
+            assert_eq!(x, None);
+        }
+    }
 }
 
 /// wry marca cada descarga como "atendida" y eso esconde la ventana de WebView2, incluida la pregunta
@@ -845,11 +1139,13 @@ fn main() {
                         _ => salir = nav.orden(&o),
                     },
                     // Una página solo puede actuar sobre sí misma y mientras se ve.
-                    Ev::Atajo(id, o) if id == nav.activa && !o.contains(' ') => salir = nav.orden(&o),
+                    Ev::Atajo(id, o) if id == nav.activa && es_atajo(&o) => salir = nav.orden(&o),
                     Ev::Atajo(..) => {}
                     Ev::Titulo(id, t) => {
                         if let Some(p) = nav.pestanas.iter_mut().find(|p| p.id == id) {
-                            p.titulo = t;
+                            if !p.pendiente {
+                                p.titulo = t;
+                            }
                         }
                         nav.anotar(id);
                     }
@@ -899,9 +1195,13 @@ fn main() {
                     Ev::Mostrar => nav.mostrar(),
                     #[cfg(windows)]
                     Ev::Salir => salir = Ok(true),
+                    #[cfg(windows)]
+                    Ev::Menu(o) => salir = nav.orden(&o),
                     Ev::Pulso => {
                         if nav.guardado.elapsed() > Duration::from_secs(10) {
                             nav.guardar_historial();
+                            #[cfg(windows)]
+                            nav.dormir();
                         }
                         salir = nav.recibir_enlaces().map(|_| false);
                     }
