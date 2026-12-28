@@ -1,57 +1,99 @@
 <!doctype html>
 <html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Nueva pestaña</title>
 <style>
-:root{--fondo:#1d1a18;--panel:#2a2522;--linea:#3d3530;--texto:#f1e9e2;--tenue:#a89a8f;--cobre:#e08a55;--patina:#5fbfa8}
+:root,[data-tema=oxido]{--fondo:#1d1a18;--panel:#2a2522;--linea:#3d3530;--texto:#f1e9e2;--tenue:#a89a8f;--acento:#e08a55;--sombra:#7a3d1e;--punto:#5fbfa8;color-scheme:dark}
+[data-tema=noche]{--fondo:#14162a;--panel:#1f2340;--linea:#333962;--texto:#eceefb;--tenue:#a0a6cc;--acento:#8b9cff;--sombra:#343c8c;--punto:#f4d06f}
+[data-tema=costa]{--fondo:#0b2a33;--panel:#123a45;--linea:#22535f;--texto:#e8f5f4;--tenue:#94bcc0;--acento:#4cc6c0;--sombra:#12616b;--punto:#ff8a70}
+[data-tema=bosque]{--fondo:#17231a;--panel:#213226;--linea:#354c3b;--texto:#edf3e6;--tenue:#a3b69f;--acento:#9ccb62;--sombra:#3a6431;--punto:#f0a35e}
+[data-tema=cereza]{--fondo:#2a1220;--panel:#3a1b2d;--linea:#5a2f48;--texto:#fbeaf1;--tenue:#cb9fb4;--acento:#ff6f9c;--sombra:#8e2350;--punto:#ffd27a}
+[data-tema=claro]{--fondo:#e9edf0;--panel:#fff;--linea:#c9d1d6;--texto:#17222a;--tenue:#56656f;--acento:#c4501a;--sombra:#f0a274;--punto:#1f8a78;color-scheme:light}
+[data-tema=foto]{--fondo:#111;--panel:#1a1a1ad9;--linea:#ffffff30;--texto:#fff;--tenue:#dcdcdc;--acento:#fff}
 *{box-sizing:border-box;margin:0}
-html{color-scheme:dark}
-body{position:relative;min-height:100vh;overflow-x:hidden;background:var(--fondo);color:var(--texto);font:15px/1.45 "Segoe UI",system-ui,sans-serif}
+body{min-height:100vh;overflow-x:hidden;background:var(--fondo);color:var(--texto);font:15px/1.45 "Segoe UI",system-ui,sans-serif}
+#foto{position:fixed;inset:0;background:center/cover;display:none}#foto::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#000b,#0005 70%)}
+[data-tema=foto] #foto{display:block}[data-tema=foto] #anillo{display:none}
 /* El anillo de Óxido, enorme y cortado por el borde. */
 #anillo{position:fixed;right:-190px;top:-210px;width:620px;height:620px;pointer-events:none}
-main{position:relative;max-width:1080px;margin:auto;padding:clamp(28px,8vh,88px) 40px 40px}
+main{position:relative;max-width:1080px;margin:auto;padding:clamp(24px,7vh,80px) 40px 72px}
 #hora{font-size:clamp(72px,12vw,136px);font-weight:700;letter-spacing:-.06em;line-height:.95;font-variant-numeric:tabular-nums}
-#dia{color:var(--cobre);font-size:20px;margin:10px 0 28px}#dia::first-letter{text-transform:uppercase}
-button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:default}
-:focus-visible{outline:2px solid var(--patina);outline-offset:2px}
-#buscar{display:flex;align-items:center;gap:12px;width:min(600px,100%);height:52px;padding:0 18px;background:var(--panel);border-bottom:3px solid var(--cobre);border-radius:6px 6px 0 0;color:var(--tenue);font-size:16px;cursor:text}
-#buscar:hover{color:var(--texto)}
+#dia{color:var(--acento);font-size:20px;margin:10px 0 26px}#dia::first-letter{text-transform:uppercase}
+button,input{font:inherit;color:inherit}button{background:none;border:0;padding:0;cursor:default}
+:focus-visible{outline:2px solid var(--punto);outline-offset:2px}
 svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-#buscar svg{width:20px;height:20px}
-h2{font-size:15px;font-weight:600;margin-bottom:10px}
-#sitios{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:12px;padding:0;margin:40px 0 0;list-style:none}
-#sitios a{display:block;padding:14px 10px 12px;border-radius:6px;background:var(--panel);text-align:center;color:var(--texto);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}
-#sitios a:hover{background:var(--linea)}
-#sitios i{display:grid;place-items:center;width:44px;height:44px;margin:0 auto 10px;border-radius:50%;font-style:normal;font-weight:700;font-size:20px;color:#1d1a18}
-#col{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:36px 44px;margin-top:40px}
+form#bus{position:relative;z-index:2;width:min(640px,100%)}
+#q{width:100%;height:54px;padding:0 18px 0 52px;background:var(--panel);border:0;border-bottom:3px solid var(--acento);border-radius:6px 6px 0 0;font-size:17px}
+#q:focus{outline:0}#q::placeholder{color:var(--tenue)}
+form>svg{position:absolute;left:18px;top:17px;width:20px;height:20px;color:var(--tenue)}
+#s{position:absolute;left:0;right:0;top:54px;padding:6px;list-style:none;background:var(--panel);border-radius:0 0 6px 6px;box-shadow:0 14px 34px #0007}
+[data-tema=foto] #s,[data-tema=foto] #per{background:#1a1a1a}
+#s li{display:flex;gap:12px;align-items:center;height:38px;padding:0 12px;border-radius:4px;white-space:nowrap}
+#s li.on,#s li:hover{background:var(--linea)}#s svg{flex:none;width:16px;height:16px;color:var(--tenue)}
+#s span{overflow:hidden;text-overflow:ellipsis}#s span+span{color:var(--punto);flex:1}
+#sitios{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:10px;padding:0;margin:34px 0 0;list-style:none}
+#sitios li{position:relative}
+#sitios li>:first-child{display:block;width:100%;padding:16px 8px 12px;border-radius:8px;background:var(--panel);text-align:center;color:var(--texto);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px;transition:transform .12s}
+#sitios li>:first-child:hover{background:var(--linea);transform:translateY(-3px)}
+#sitios i{display:grid;place-items:center;width:44px;height:44px;margin:0 auto 10px;border-radius:12px;font-style:normal;font-weight:700;font-size:20px;color:#1d1a18}
+#sitios i.img{background:#fff}#sitios i img{width:28px;height:28px;object-fit:contain}
+#sitios i.mas{border:1.5px dashed var(--tenue);color:var(--tenue)}#sitios i.mas svg{width:20px;height:20px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+#sitios .x{position:absolute;right:4px;top:4px}
+h2{font-size:15px;font-weight:600;margin-bottom:8px}
+#col{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:32px 44px;margin-top:36px}
 #col ul{list-style:none;padding:0;border-top:1px solid var(--linea)}
-#col li{display:flex;align-items:center;border-bottom:1px solid var(--linea)}
-#col li>:first-child{flex:1;min-width:0;display:block;padding:9px 0;text-align:left;color:var(--texto);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#col li>:first-child:hover{color:var(--patina)}
-.x{flex:none;width:28px;height:28px;border-radius:4px;display:grid;place-items:center;color:var(--tenue);opacity:0}
-li:hover .x,.x:focus-visible{opacity:1}.x:hover{background:var(--panel);color:var(--texto)}.x svg{width:10px;height:10px}
-#vacio{margin-top:36px;color:var(--tenue);max-width:52ch}
-footer{display:flex;flex-wrap:wrap;gap:10px 28px;align-items:center;margin-top:48px;color:var(--tenue);font-size:14px}
-footer label{display:flex;gap:10px;align-items:center}
-input{appearance:none;-webkit-appearance:none;width:36px;height:20px;border-radius:10px;background:var(--linea);position:relative}
-input::after{content:"";position:absolute;left:3px;top:3px;width:14px;height:14px;border-radius:50%;background:var(--texto)}
-input:checked{background:var(--patina)}input:checked::after{left:19px;background:#10201c}
-footer button{color:var(--tenue);text-decoration:underline;text-underline-offset:3px}footer button:hover{color:var(--texto)}
-dialog{margin:auto;width:min(440px,calc(100vw - 48px));padding:24px;border:1px solid var(--linea);border-radius:6px;background:var(--panel);color:var(--texto)}dialog::backdrop{background:#000a}
-dialog p{color:var(--tenue);margin:0 0 20px}dialog h2{font-size:20px}dialog div{display:flex;justify-content:flex-end;gap:8px}
-dialog button{height:36px;padding:0 14px;border:1px solid var(--linea);border-radius:4px}#si{background:var(--cobre);border-color:var(--cobre);color:#24130a;font-weight:600}
+#col li{display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--linea)}
+#col li img{flex:none;width:16px;height:16px}
+#col .t{flex:1;min-width:0;display:block;padding:9px 0;text-align:left;color:var(--texto);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#col .t:hover{color:var(--punto)}
+.x{flex:none;width:26px;height:26px;border-radius:4px;display:grid;place-items:center;color:var(--tenue);opacity:0}
+li:hover .x,.x:focus-visible{opacity:1}.x:hover{background:var(--fondo);color:var(--texto)}.x svg{width:10px;height:10px}
+#vacio{margin-top:34px;color:var(--tenue);max-width:52ch}
+#abre{position:fixed;right:20px;bottom:18px;z-index:3;height:38px;padding:0 16px;border-radius:19px;background:var(--panel);border:1px solid var(--linea)}#abre:hover{border-color:var(--tenue)}
+#per{position:fixed;right:20px;bottom:66px;z-index:3;width:308px;max-height:calc(100vh - 90px);overflow-y:auto;padding:18px;background:var(--panel);border:1px solid var(--linea);border-radius:8px;box-shadow:0 14px 34px #0007}
+#temas{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:18px}
+#temas button{display:block;font-size:12px;color:var(--tenue);text-align:center;border-radius:6px}
+#temas b{display:block;height:54px;margin-bottom:4px;border-radius:6px;border:2px solid var(--linea);overflow:hidden;position:relative;background:var(--fondo) center/cover}
+#temas b[data-tema]::before{content:"";position:absolute;right:-16px;top:-18px;width:52px;height:52px;border-radius:50%;border:11px solid var(--acento)}
+#temas b[data-tema]::after{content:"";position:absolute;right:28px;top:27px;width:11px;height:11px;border-radius:50%;background:var(--punto)}
+#temas b.f::before,#temas b.f::after{content:none}#temas b.f{display:grid;place-items:center;color:#fff}#temas b.f svg{width:22px;height:22px}
+#temas [aria-pressed=true]{color:var(--texto)}#temas [aria-pressed=true] b{border-color:var(--punto)}
+#per label{display:flex;justify-content:space-between;gap:14px;align-items:center;padding:7px 0}
+[type=checkbox]{flex:none;appearance:none;-webkit-appearance:none;width:36px;height:20px;border-radius:10px;background:var(--linea);position:relative}
+[type=checkbox]::after{content:"";position:absolute;left:3px;top:3px;width:14px;height:14px;border-radius:50%;background:var(--texto)}
+[type=checkbox]:checked{background:var(--punto)}[type=checkbox]:checked::after{left:19px;background:#10201c}
+#borrar{margin-top:10px;color:var(--tenue);text-decoration:underline;text-underline-offset:3px}#borrar:hover{color:var(--texto)}
+dialog{margin:auto;width:min(440px,calc(100vw - 48px));padding:24px;border:1px solid var(--linea);border-radius:8px;background:var(--fondo);color:var(--texto)}dialog::backdrop{background:#000a}
+dialog p{color:var(--tenue);margin:0 0 20px}dialog h2{font-size:20px;margin-bottom:12px}dialog .f{display:flex;justify-content:flex-end;gap:8px}
+dialog .f button{height:36px;padding:0 14px;border:1px solid var(--linea);border-radius:4px}dialog .f .p{background:var(--acento);border-color:var(--acento);color:var(--fondo);font-weight:600}
+dialog label{display:block;margin-bottom:14px;color:var(--tenue)}dialog input{display:block;width:100%;height:38px;margin-top:4px;padding:0 12px;background:var(--panel);border:1px solid var(--linea);border-radius:4px;color:var(--texto)}
+#mal{color:var(--acento)}
 [hidden]{display:none!important}
 </style>
-<svg id="anillo" viewBox="0 0 620 620" aria-hidden="true"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e08a55"/><stop offset="1" stop-color="#7a3d1e"/></linearGradient></defs><circle cx="310" cy="310" r="215" stroke="url(#g)" stroke-width="112"/><circle cx="112" cy="452" r="92" fill="#1d1a18" stroke="none"/><circle cx="112" cy="452" r="58" fill="#5fbfa8" stroke="none"/></svg>
+<div id="foto"></div>
+<svg id="anillo" viewBox="0 0 620 620" aria-hidden="true"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--acento)"/><stop offset="1" style="stop-color:var(--sombra)"/></linearGradient></defs><circle cx="310" cy="310" r="215" stroke="url(#g)" stroke-width="112"/><circle cx="112" cy="452" r="92" style="fill:var(--fondo)" stroke="none"/><circle cx="112" cy="452" r="58" style="fill:var(--punto)" stroke="none"/></svg>
 <main>
 <div id="hora"></div><p id="dia"></p>
-<button id="buscar"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>Busca o escribe una dirección</button>
-<ul id="sitios" aria-label="Más visitados"></ul>
-<div id="col"><section id="cf"><h2>Favoritos</h2><ul id="f"></ul></section><section id="cb"><h2>Búsquedas recientes</h2><ul id="b"></ul></section><section id="cp"><h2>Seguir donde ibas</h2><ul id="p"></ul></section></div>
+<form id="bus" autocomplete="off"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg><input id="q" role="combobox" aria-expanded="false" aria-controls="s" aria-label="Busca o escribe una dirección" placeholder="Busca o escribe una dirección" spellcheck="false"><ul id="s" role="listbox" aria-label="Sugerencias" hidden></ul></form>
+<ul id="sitios" aria-label="Tus sitios"></ul>
+<div id="col"><section id="cf"><h2>Favoritos</h2><ul id="f"></ul></section><section id="cp"><h2>Seguir donde ibas</h2><ul id="p"></ul></section><section id="cb"><h2>Búsquedas recientes</h2><ul id="b"></ul></section></div>
 <p id="vacio" hidden>Aquí van a aparecer tus páginas más visitadas y lo que busques. Con el marcador de la barra guardas favoritos.</p>
-<footer><label><input type="checkbox" role="switch" id="sim">Sugerir búsquedas de Google mientras escribo</label><button id="borrar">Borrar historial</button></footer>
 </main>
-<dialog id="d" aria-labelledby="dt"><h2 id="dt">¿Borrar el historial?</h2><p>Se olvida todo lo que buscaste y visitaste en Óxido. Tus favoritos y sesiones se quedan.</p><div><button id="no">Cancelar</button><button id="si">Borrar</button></div></dialog>
+<button id="abre" aria-expanded="false" aria-controls="per">Personalizar</button>
+<div id="per" hidden><h2>Fondo</h2><div id="temas"></div><input type="file" id="archivo" accept="image/*" hidden>
+<label>Mostrar la hora<input type="checkbox" role="switch" data-ver="hora"></label>
+<label>Mis sitios<input type="checkbox" role="switch" data-ver="sitios"></label>
+<label>Favoritos y actividad<input type="checkbox" role="switch" data-ver="listas"></label>
+<label>Sugerir búsquedas de Google mientras escribo<input type="checkbox" role="switch" id="sim"></label>
+<p id="mal" role="alert" hidden></p>
+<button id="borrar">Borrar historial</button></div>
+<dialog id="d" aria-labelledby="dt"><h2 id="dt">¿Borrar el historial?</h2><p>Se olvida todo lo que buscaste y visitaste en Óxido. Tus favoritos, los sitios que agregaste y tus sesiones se quedan.</p><div class="f"><button id="no">Cancelar</button><button class="p" id="si">Borrar</button></div></dialog>
+<dialog id="n" aria-labelledby="nt"><form id="nf" autocomplete="off"><h2 id="nt">Agregar un sitio</h2><label>Dirección<input id="nu" required placeholder="youtube.com" spellcheck="false"></label><label>Nombre (opcional)<input id="nn" maxlength="30"></label><p id="ne" role="alert" hidden>Esa dirección no sirve. Escríbela como youtube.com</p><div class="f"><button type="button" id="nno">Cancelar</button><button class="p">Agregar</button></div></form></dialog>
 <script>
 const $ = id => document.getElementById(id), enviar = o => window.ipc.postMessage('inicio ' + o);
+const leer = (k, d) => { try { return JSON.parse(localStorage[k]) ?? d; } catch { return d; } }, poner = (k, v) => localStorage[k] = JSON.stringify(v);
+const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+const LUPA = '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>', RELOJ = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg>', HOJA = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c3 3 3 13 0 16M12 4c-3 3-3 13 0 16"/></svg>';
+const X = '<svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8"/></svg>', MAS = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>', FOTO = '<svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4"/><circle cx="15.5" cy="9" r="1.2"/></svg>';
 let datos = null;
 function reloj() {
   const a = new Date();
@@ -59,34 +101,133 @@ function reloj() {
   $('dia').textContent = a.toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'long' });
   setTimeout(reloj, 60000 - a % 60000);
 }
-const web = u => /^(https?|file):/i.test(u);
+const web = u => /^(https?|file):/i.test(u), sitioDe = u => { try { return new URL(u).host.replace(/^www\./, ''); } catch { return ''; } };
+// «web.whatsapp.com» se lee mejor como «Whatsapp»; en «bbc.co.uk» el nombre es la parte anterior.
+function nombre(host, titulo = '') {
+  const p = host.split(':')[0].split('.'), n = p.length > 2 && p.at(-2).length <= 3 ? p.at(-3) : p.at(-2) || p[0];
+  const t = titulo.toLowerCase().indexOf(n.toLowerCase());
+  if (t >= 0) { const x = titulo.slice(t, t + n.length); if (x !== x.toLowerCase()) return x; } // «YouTube», como lo escribe el propio sitio
+  return /^\d+$/.test(n) ? host : n[0].toUpperCase() + n.slice(1);
+}
 const COLORES = ['#e08a55', '#5fbfa8', '#e6c36a', '#d98fa0', '#8fb7de', '#b9c97a', '#c7a6e0'];
+function equis(que, f) { const x = el('button', 'x'); x.type = 'button'; x.title = 'Quitar'; x.setAttribute('aria-label', 'Quitar ' + que); x.innerHTML = X; x.onclick = f; return x; }
 function sitio(s) {
-  const li = document.createElement('li'), a = document.createElement('a'), i = document.createElement('i');
+  const li = el('li'), a = el('a'), i = el('i', '', s.n[0].toUpperCase()); i.ariaHidden = true;
   let n = 0; for (const c of s.host) n = (n * 31 + c.charCodeAt(0)) >>> 0;
-  i.style.background = COLORES[n % COLORES.length]; i.textContent = s.host[0].toUpperCase(); i.ariaHidden = true;
-  a.href = s.q; a.title = s.t || s.host; a.append(i, s.host); li.append(a);
+  i.style.background = COLORES[n % COLORES.length];
+  // La letra queda hasta que el icono cargue de verdad.
+  if (s.i) { const g = new Image(); g.alt = ''; g.onload = () => { i.replaceChildren(g); i.style.background = ''; i.className = 'img'; }; g.src = s.i; }
+  a.href = s.q; a.title = s.t || s.host; a.append(i, s.n);
+  li.append(a, equis(s.n, () => {
+    if (s.mio) poner('accesos', leer('accesos', []).filter(x => x.url !== s.q));
+    poner('ocultos', [...new Set([...leer('ocultos', []), s.host])]); pintar();
+  }));
   return li;
 }
-function fila(texto, url, quitar, buscar) {
-  const li = document.createElement('li'), a = document.createElement(buscar ? 'button' : 'a'), x = document.createElement('button');
-  a.textContent = a.title = texto; buscar ? a.onclick = buscar : a.href = url;
-  x.className = 'x'; x.title = 'Quitar'; x.setAttribute('aria-label', 'Quitar ' + texto); x.innerHTML = '<svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8"/></svg>'; x.onclick = quitar;
-  li.append(a, x);
+function fila(texto, url, icono, quitar, buscar) {
+  const li = el('li'), a = el(buscar ? 'button' : 'a', 't', texto); a.title = texto;
+  buscar ? a.onclick = buscar : a.href = url;
+  if (icono) { const g = new Image(); g.alt = ''; g.onerror = () => g.remove(); g.src = icono; li.append(g); }
+  li.append(a, equis(texto, quitar));
   return li;
 }
 function pintar() {
-  const fav = JSON.parse(localStorage.favoritos || '[]').filter(x => web(x.url)), v = datos || { sitios: [], busquedas: [], paginas: [] };
-  $('sitios').replaceChildren(...v.sitios.map(sitio));
-  $('f').replaceChildren(...fav.map(x => fila(x.titulo, x.url, () => { localStorage.favoritos = JSON.stringify(JSON.parse(localStorage.favoritos).filter(y => y.url !== x.url)); pintar(); })));
-  $('b').replaceChildren(...v.busquedas.map(x => fila(x.q, null, () => enviar('olvidar b ' + x.q), () => enviar('buscar ' + x.q))));
-  $('p').replaceChildren(...v.paginas.map(x => fila(x.t || x.c, x.q, () => enviar('olvidar p ' + x.q))));
-  $('cf').hidden = !fav.length; $('cb').hidden = !v.busquedas.length; $('cp').hidden = !v.paginas.length;
-  $('vacio').hidden = !datos || fav.length + v.busquedas.length + v.paginas.length > 0;
+  const fav = leer('favoritos', []).filter(x => web(x.url)), v = datos || { sitios: [], busquedas: [], paginas: [] }, ver = leer('ver', {}), si = k => ver[k] !== false;
+  const icono = h => v.sitios.find(s => s.host === h)?.i, ocultos = leer('ocultos', []);
+  const mios = leer('accesos', []).filter(x => web(x.url)).map(x => { const host = sitioDe(x.url) || x.url; return { host, q: x.url, n: x.nombre || nombre(host), i: icono(host), mio: true }; });
+  const otros = v.sitios.filter(s => !ocultos.includes(s.host) && !mios.some(m => m.host === s.host)).map(s => ({ ...s, n: nombre(s.host, s.t) }));
+  const todos = [...mios, ...otros.slice(0, Math.max(0, 8 - mios.length))];
+  const mas = el('li'), b = el('button'), i = el('i', 'mas'); i.innerHTML = MAS; b.append(i, 'Agregar'); b.onclick = () => { $('nf').reset(); $('ne').hidden = true; $('n').showModal(); $('nu').focus(); }; mas.append(b);
+  $('sitios').replaceChildren(...todos.map(sitio), mas);
+  // Lo que ya está arriba no se repite abajo.
+  const pag = v.paginas.filter(x => !todos.some(s => s.q === x.q)).slice(0, 6);
+  $('f').replaceChildren(...fav.map(x => fila(x.titulo, x.url, icono(sitioDe(x.url)), () => { poner('favoritos', leer('favoritos', []).filter(y => y.url !== x.url)); pintar(); })));
+  $('p').replaceChildren(...pag.map(x => fila(x.t || x.c, x.q, x.i, () => enviar('olvidar p ' + x.q))));
+  $('b').replaceChildren(...v.busquedas.slice(0, 6).map(x => fila(x.q, null, null, () => enviar('olvidar b ' + x.q), () => enviar('buscar ' + x.q))));
+  $('cf').hidden = !fav.length; $('cb').hidden = !v.busquedas.length; $('cp').hidden = !pag.length;
+  $('hora').hidden = $('dia').hidden = !si('hora'); $('sitios').hidden = !si('sitios'); $('col').hidden = !si('listas');
+  $('vacio').hidden = !datos || !si('listas') || fav.length + v.busquedas.length + v.paginas.length > 0;
   $('borrar').hidden = !v.busquedas.length && !v.paginas.length;
+  document.querySelectorAll('[data-ver]').forEach(c => c.checked = si(c.dataset.ver));
+  fondo();
 }
+const TEMAS = { oxido: 'Óxido', noche: 'Noche', costa: 'Costa', bosque: 'Bosque', cereza: 'Cereza', claro: 'Claro' };
+function fondo() {
+  const foto = localStorage.foto; let t = localStorage.tema || 'oxido';
+  if (t === 'foto' && !foto) t = 'oxido';
+  document.documentElement.dataset.tema = t;
+  $('foto').style.backgroundImage = t === 'foto' ? `url(${foto})` : '';
+  const boton = (k, n, f) => {
+    const b = el('button'), m = el('b'); m.dataset.tema = k; b.setAttribute('aria-pressed', k === t); b.append(m, n); b.onclick = f;
+    if (k === 'foto') { m.className = 'f'; if (foto) m.style.backgroundImage = `url(${foto})`; m.innerHTML = FOTO; }
+    return b;
+  };
+  $('temas').replaceChildren(...Object.entries(TEMAS).map(([k, n]) => boton(k, n, () => { localStorage.tema = k; fondo(); })),
+    ...(foto ? [boton('foto', 'Tu foto', () => { localStorage.tema = 'foto'; fondo(); })] : []));
+  const otra = boton('foto', foto ? 'Cambiar foto' : 'Usar una foto', () => $('archivo').click()); otra.setAttribute('aria-pressed', false); otra.firstChild.style.backgroundImage = '';
+  $('temas').append(otra);
+}
+$('archivo').onchange = async () => {
+  const a = $('archivo').files[0]; $('archivo').value = ''; if (!a) return;
+  $('mal').hidden = true;
+  try {
+    const m = await createImageBitmap(a), k = Math.min(1, 1920 / Math.max(m.width, m.height)), c = el('canvas');
+    c.width = Math.round(m.width * k); c.height = Math.round(m.height * k); c.getContext('2d').drawImage(m, 0, 0, c.width, c.height);
+    localStorage.foto = c.toDataURL('image/jpeg', .82); localStorage.tema = 'foto'; fondo();
+  } catch { $('mal').textContent = 'No se pudo usar esa imagen. Prueba con otra en JPG o PNG.'; $('mal').hidden = false; }
+};
+document.querySelectorAll('[data-ver]').forEach(c => c.onchange = () => { poner('ver', { ...leer('ver', {}), [c.dataset.ver]: c.checked }); pintar(); });
+const panel = si => { $('per').hidden = !si; $('abre').setAttribute('aria-expanded', si); };
+$('abre').onclick = () => panel($('per').hidden);
+addEventListener('mousedown', e => { if (!e.target.closest('#per,#abre,dialog')) panel(false); });
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('per').hidden) { panel(false); $('abre').focus(); } });
+$('nno').onclick = () => $('n').close();
+$('nf').onsubmit = e => {
+  e.preventDefault();
+  const t = $('nu').value.trim(); let u = null;
+  try { u = new URL(/^[a-z]+:\/\//i.test(t) ? t : 'https://' + t); } catch {}
+  if (!u || !/^https?:$/.test(u.protocol) || !/\.|^localhost$/.test(u.hostname)) { $('ne').hidden = false; return; }
+  poner('accesos', [...leer('accesos', []).filter(x => x.url !== u.href), { url: u.href, nombre: $('nn').value.trim() }]);
+  $('n').close(); pintar();
+};
+
+// Buscador. `escrito` es lo que puso la persona; las flechas muestran otra cosa sin perderlo.
+let escrito = '', consulta = 0, elegida = -1, propias = [], ajenas = [], espera;
+const opciones = () => [...propias, ...ajenas.filter(t => t.toLowerCase() !== escrito.trim().toLowerCase() && !propias.some(o => o.b && o.q.toLowerCase() === t.toLowerCase())).map(t => ({ b: true, q: t, c: t, nueva: true }))].slice(0, 8);
+function cerrarLista() { consulta++; elegida = -1; propias = []; ajenas = []; clearTimeout(espera); lista(); }
+function pedirLista() {
+  escrito = $('q').value; elegida = -1; const n = ++consulta;
+  enviar('sugerir ' + n + ' ' + escrito); clearTimeout(espera);
+  // Las direcciones no se mandan a Google: no son búsquedas.
+  if (escrito.trim() && escrito.length < 100 && !/:\/\/|^[^\s]+\.[^\s]*\/|@/.test(escrito)) espera = setTimeout(() => enviar('similares-a ' + n + ' ' + escrito), 180); else ajenas = [];
+}
+function sugerencias(n, l) { if (n === consulta) { propias = l; lista(); } }
+function similares(n, l) { if (n === consulta) { ajenas = l; lista(); } }
+function abrir(o) { enviar((o.b ? 'buscar ' : 'ir ') + o.q); }
+function lista() {
+  const l = opciones();
+  $('s').replaceChildren(...l.map((o, i) => {
+    const li = el('li', i === elegida ? 'on' : ''); li.id = 's' + i; li.setAttribute('role', 'option'); li.setAttribute('aria-selected', i === elegida);
+    li.innerHTML = o.nueva ? LUPA : o.b ? RELOJ : HOJA; li.append(el('span', '', o.b ? o.q : o.t || o.c), el('span', '', o.b ? '' : o.c));
+    li.onmousedown = e => { e.preventDefault(); if (!e.button) abrir(o); };
+    return li;
+  }));
+  $('s').hidden = !l.length; $('q').setAttribute('aria-expanded', !!l.length);
+  elegida >= 0 ? $('q').setAttribute('aria-activedescendant', 's' + elegida) : $('q').removeAttribute('aria-activedescendant');
+}
+$('q').oninput = pedirLista;
+$('q').onmousedown = () => { if ($('s').hidden) setTimeout(pedirLista); };
+$('q').onblur = cerrarLista;
+$('q').onkeydown = e => {
+  const l = opciones();
+  if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && l.length) {
+    e.preventDefault(); elegida = (elegida + 1 + (e.key === 'ArrowDown' ? 1 : -1) + l.length + 1) % (l.length + 1) - 1;
+    $('q').value = elegida < 0 ? escrito : l[elegida].c; lista();
+  } else if (e.key === 'Escape') cerrarLista();
+};
+$('bus').onsubmit = e => { e.preventDefault(); const o = opciones()[elegida]; if (o) abrir(o); else if ($('q').value.trim()) enviar('ir ' + $('q').value); };
+
 function recibir(v) { datos = v; $('sim').checked = v.similares; pintar(); }
-$('buscar').onclick = () => enviar('escribir');
 $('sim').onchange = () => enviar('similares ' + ($('sim').checked ? 'si' : 'no'));
 $('borrar').onclick = () => { $('d').showModal(); $('no').focus(); };
 $('no').onclick = () => $('d').close();

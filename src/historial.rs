@@ -1,7 +1,7 @@
 //! Lo que se buscó y visitó. Se guarda solo en este PC, en `historial.json`.
 use crate::direccion;
 use serde_json::{Value, json};
-use std::{fs, io, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
+use std::{collections::HashMap, fs, io, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
 
 const MAXIMO: usize = 2000;
 
@@ -18,6 +18,8 @@ struct Entrada {
 pub struct Historial {
     ruta: PathBuf,
     lista: Vec<Entrada>,
+    /// Dirección del icono de cada sitio.
+    iconos: HashMap<String, String>,
     /// Pedir a Google búsquedas parecidas mientras se escribe.
     pub similares: bool,
     pendiente: bool,
@@ -42,6 +44,10 @@ fn corta(url: &str) -> &str {
     u.strip_prefix("www.").unwrap_or(u)
 }
 
+fn sitio(url: &str) -> &str {
+    corta(url).split(['/', '?']).next().unwrap_or("")
+}
+
 impl Historial {
     pub fn abrir(ruta: PathBuf) -> Self {
         let v: Value = fs::read(&ruta).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -54,16 +60,20 @@ impl Historial {
                 ultima: e["f"].as_u64()?,
             })
         }).collect();
-        Historial { ruta, lista, similares: v["similares"].as_bool().unwrap_or(true), pendiente: false }
+        let iconos = v["iconos"].as_object().into_iter().flatten().filter_map(|(h, i)| Some((h.clone(), i.as_str()?.into()))).collect();
+        Historial { ruta, lista, iconos, similares: v["similares"].as_bool().unwrap_or(true), pendiente: false }
     }
 
     pub fn guardar(&mut self) -> io::Result<()> {
         if !std::mem::take(&mut self.pendiente) {
             return Ok(());
         }
+        // Al olvidar un sitio se va también su icono.
+        let sitios: std::collections::HashSet<_> = self.lista.iter().filter(|e| !e.busqueda).map(|e| sitio(&e.que)).collect();
+        self.iconos.retain(|h, _| sitios.contains(h.as_str()));
         let l: Vec<_> = self.lista.iter().map(|e| json!({"b": e.busqueda, "q": e.que, "t": e.titulo, "n": e.veces, "f": e.ultima})).collect();
         let tmp = self.ruta.with_extension("tmp");
-        fs::write(&tmp, json!({"similares": self.similares, "lista": l}).to_string())?;
+        fs::write(&tmp, json!({"similares": self.similares, "lista": l, "iconos": self.iconos}).to_string())?;
         fs::rename(tmp, &self.ruta)
     }
 
@@ -99,6 +109,15 @@ impl Historial {
             self.lista.truncate(MAXIMO * 9 / 10);
         }
         self.pendiente = true;
+    }
+
+    #[cfg(any(windows, test))]
+    pub fn poner_icono(&mut self, url: &str, icono: &str) {
+        let h = sitio(url);
+        if url.starts_with("http") && icono.starts_with("http") && icono.len() < 2000 && self.iconos.get(h).is_none_or(|i| i != icono) {
+            self.iconos.insert(h.into(), icono.into());
+            self.pendiente = true;
+        }
     }
 
     pub fn olvidar(&mut self, busqueda: bool, que: &str) {
@@ -152,7 +171,7 @@ impl Historial {
         // Un sitio por cuadro: se suman sus páginas y se entra por la más visitada.
         let mut sitios: Vec<(&str, u64, &Entrada)> = vec![];
         for e in self.lista.iter().filter(|e| !e.busqueda) {
-            let host = corta(&e.que).split(['/', '?']).next().unwrap_or("");
+            let host = sitio(&e.que);
             match sitios.iter_mut().find(|s| s.0 == host) {
                 Some(s) => {
                     s.1 += e.veces;
@@ -165,9 +184,13 @@ impl Historial {
             }
         }
         sitios.sort_by_key(|s| std::cmp::Reverse(s.1));
-        let sitios: Vec<_> = sitios.iter().take(8).map(|(h, _, e)| json!({"host": h, "q": e.que, "t": e.titulo})).collect();
+        let sitios: Vec<_> = sitios.iter().take(24).map(|(h, _, e)| json!({"host": h, "q": e.que, "t": e.titulo, "i": self.iconos.get(*h)})).collect();
         let reciente = |b: bool, n| Self::mejores(self.lista.iter().filter(|e| e.busqueda == b), |e| e.ultima as f64, n);
-        json!({"sitios": sitios, "busquedas": reciente(true, 8), "paginas": reciente(false, 8), "similares": self.similares})
+        let mut paginas = reciente(false, 24);
+        for p in &mut paginas {
+            p["i"] = json!(self.iconos.get(sitio(p["q"].as_str().unwrap_or(""))));
+        }
+        json!({"sitios": sitios, "busquedas": reciente(true, 8), "paginas": paginas, "similares": self.similares})
     }
 }
 
@@ -193,12 +216,16 @@ mod tests {
         assert_eq!(ver(h.sugerir("you")), ["https://www.youtube.com/", "https://www.youtube.com/watch?v=1"]);
         assert_eq!(ver(h.sugerir("CAMION")), ["https://www.youtube.com/watch?v=1", "camiones de juguete"]);
         assert_eq!(ver(h.sugerir("")), ["camiones de juguete"]);
-        assert_eq!(h.resumen()["sitios"], json!([{"host": "youtube.com", "q": "https://www.youtube.com/", "t": "(1) YouTube"}]));
+        h.poner_icono("https://www.youtube.com/watch?v=1", "https://www.youtube.com/f.ico");
+        h.poner_icono("https://otro.cl/", "https://otro.cl/f.ico");
+        h.poner_icono("https://www.youtube.com/", "javascript:1");
+        assert_eq!(h.resumen()["sitios"], json!([{"host": "youtube.com", "q": "https://www.youtube.com/", "t": "(1) YouTube", "i": "https://www.youtube.com/f.ico"}]));
 
         h.poner_similares(false);
         h.guardar().unwrap();
         let mut otro = Historial::abrir(ruta.clone());
         assert_eq!((&otro.lista, otro.similares), (&h.lista, false));
+        assert_eq!(otro.iconos.keys().collect::<Vec<_>>(), ["youtube.com"]);
         otro.olvidar(true, "camiones de juguete");
         assert_eq!(otro.sugerir("").len(), 0);
         otro.borrar();

@@ -45,4 +45,4 @@ Instalador (requiere NSIS), desde `instalador/`: `makensis -DVERSION=<versión> 
 Acepta extensiones de Chrome (Manifest V3) desde la Chrome Web Store, una carpeta, un `.zip` o un `.crx`. El código está en `src/extensiones.rs` y su página en `src/extensiones.html`. Se guardan en `%LOCALAPPDATA%\Oxido\extensiones`.
 
 ## Historial y sugerencias
-`src/historial.rs` guarda búsquedas y páginas en `%LOCALAPPDATA%\Oxido\historial.json`, solo en el PC. Mientras se escribe, el texto se manda a Google para pedir búsquedas parecidas; se apaga desde la pantalla inicial. Las direcciones no se mandan.
+`src/historial.rs` guarda búsquedas y páginas en `%LOCALAPPDATA%\Oxido\historial.json`, solo en el PC. Mientras se escribe, el texto se manda a Google para pedir búsquedas parecidas; se apaga en Personalizar, en la pantalla inicial. El fondo, la foto y los sitios agregados quedan en el almacenamiento local de esa página. Las direcciones no se mandan.

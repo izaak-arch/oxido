@@ -39,8 +39,8 @@ enum Ev {
     ExtensionAviso(serde_json::Value, bool),
     /// Orden de la pantalla inicial, comprobada por su dirección de origen.
     Inicio(u32, String),
-    /// Búsquedas parecidas para la consulta número tanto de la barra.
-    Similares(u32, Vec<String>),
+    /// Búsquedas parecidas para la consulta número tanto, de una pestaña de inicio o de la barra (`None`).
+    Similares(Option<u32>, u32, Vec<String>),
     Titulo(u32, String),
     Carga(u32, bool),
     Abrir(String),
@@ -443,6 +443,10 @@ impl Navegador {
     fn guardar_historial(&mut self) {
         self.guardado = Instant::now();
         self.guardar_sesion();
+        #[cfg(windows)]
+        for p in self.pestanas.iter().filter(|p| !p.pendiente) {
+            self.historial.poner_icono(&p.vista.url().unwrap_or_default(), &motor::icono(&p.vista));
+        }
         // Perder el historial no debe interrumpir la navegación.
         if let Err(e) = self.historial.guardar() {
             eprintln!("no se pudo guardar el historial: {e}");
@@ -454,13 +458,19 @@ impl Navegador {
         let (cmd, arg) = texto.split_once(' ').unwrap_or((texto, ""));
         match cmd {
             "datos" => {}
-            "escribir" => {
-                self.enfocar_direccion();
+            "sugerir" | "similares-a" => {
+                let (n, t) = arg.split_once(' ').unwrap_or((arg, ""));
+                let n: u32 = n.parse().unwrap_or(0);
+                if cmd == "similares-a" {
+                    self.pedir_similares(Some(id), n, t);
+                } else if let Some(v) = self.en_inicio(id) {
+                    v.evaluate_script(&format!("sugerencias({n}, {})", serde_json::Value::from(self.historial.sugerir(t))))?;
+                }
                 return Ok(());
             }
-            "buscar" => {
+            "ir" | "buscar" => {
                 if let Some(p) = self.pestanas.iter().find(|p| p.id == id) {
-                    p.vista.load_url(&direccion::buscar(arg))?;
+                    p.vista.load_url(&if cmd == "ir" { direccion::resolver(arg) } else { direccion::buscar(arg) })?;
                 }
                 return Ok(());
             }
@@ -483,12 +493,23 @@ impl Navegador {
             _ => return Ok(()),
         }
         // Solo a la propia página: si ya navegó a otra, el historial no sale de aquí.
-        if let Some(p) = self.pestanas.iter().find(|p| p.id == id && p.vista.url().is_ok_and(|u| es_inicio(&u))) {
+        if let Some(vista) = self.en_inicio(id) {
             let mut v = self.historial.resumen();
             v["ajustes"] = self.ajustes.json();
-            p.vista.evaluate_script(&format!("window.recibir && recibir({v})"))?;
+            vista.evaluate_script(&format!("window.recibir && recibir({v})"))?;
         }
         Ok(())
+    }
+
+    fn en_inicio(&self, id: u32) -> Option<&WebView> {
+        self.pestanas.iter().find(|p| p.id == id && p.vista.url().is_ok_and(|u| es_inicio(&u))).map(|p| &p.vista)
+    }
+
+    fn pedir_similares(&self, de: Option<u32>, n: u32, texto: &str) {
+        if self.historial.similares {
+            let (t, proxy) = (texto.to_string(), self.proxy.clone());
+            std::thread::spawn(move || proxy.send_event(Ev::Similares(de, n, actualizar::similares(&t))).is_ok());
+        }
     }
 
     /// "b texto" para una búsqueda o "p dirección" para una página.
@@ -672,9 +693,8 @@ impl Navegador {
                 let n: u32 = n.parse().unwrap_or(0);
                 if cmd == "sugerir" {
                     self.barra.evaluate_script(&format!("sugerencias({n}, {})", serde_json::Value::from(self.historial.sugerir(t))))?;
-                } else if self.historial.similares {
-                    let (t, proxy) = (t.to_string(), self.proxy.clone());
-                    std::thread::spawn(move || proxy.send_event(Ev::Similares(n, actualizar::similares(&t))).is_ok());
+                } else {
+                    self.pedir_similares(None, n, t);
                 }
             }
             "olvidar" => self.olvidar(arg),
@@ -1188,8 +1208,9 @@ fn main() {
                         }
                     },
                     Ev::Inicio(id, o) => salir = nav.inicio(id, &o).map(|_| false),
-                    Ev::Similares(n, l) => {
-                        let _ = nav.barra.evaluate_script(&format!("similares({n}, {})", serde_json::Value::from(l)));
+                    Ev::Similares(de, n, l) => {
+                        let vista = de.map_or(Some(&nav.barra), |id| nav.en_inicio(id));
+                        let _ = vista.map(|v| v.evaluate_script(&format!("window.similares && similares({n}, {})", serde_json::Value::from(l))));
                     }
                     #[cfg(windows)]
                     Ev::Mostrar => nav.mostrar(),
