@@ -17,8 +17,27 @@ fn mas_nueva(publicada: &str, instalada: &str) -> Option<String> {
     (v > leer(instalada)?).then(|| format!("{}.{}.{}", v.0, v.1, v.2))
 }
 
+/// Solo las compilaciones de prueba pueden cambiar de dónde se descarga.
+fn prueba() -> Option<String> {
+    if cfg!(debug_assertions) { std::env::var("OXIDO_FUENTE").ok() } else { None }
+}
+fn publicado(archivo: &str) -> String {
+    format!("{}/{archivo}", prueba().as_deref().unwrap_or(FUENTE))
+}
+
+/// Baja una extensión de la Chrome Web Store por el mismo servicio que usa Chrome para actualizarlas.
+pub fn descargar_extension(id: &str, version_motor: &str, destino: &Path) -> io::Result<()> {
+    let url = match prueba() {
+        Some(p) => format!("{p}/{id}.crx"),
+        None => format!(
+            "https://clients2.google.com/service/update2/crx?response=redirect&prodversion={version_motor}&acceptformat=crx3&x=id%3D{id}%26uc"
+        ),
+    };
+    curl(&url, &["--output".as_ref(), destino.as_os_str()]).map(drop)
+}
+
 /// Usa el curl que trae Windows, con ruta completa para no ejecutar otro que se llame igual.
-fn curl(archivo: &str, args: &[&std::ffi::OsStr]) -> io::Result<Vec<u8>> {
+fn curl(url: &str, args: &[&std::ffi::OsStr]) -> io::Result<Vec<u8>> {
     #[cfg(windows)]
     let mut c = {
         use std::os::windows::process::CommandExt;
@@ -29,23 +48,21 @@ fn curl(archivo: &str, args: &[&std::ffi::OsStr]) -> io::Result<Vec<u8>> {
     };
     #[cfg(not(windows))]
     let mut c = Command::new("curl");
-    // Solo las compilaciones de prueba pueden cambiar la fuente.
-    let prueba = if cfg!(debug_assertions) { std::env::var("OXIDO_FUENTE").ok() } else { None };
     c.args(["-q", "--fail", "--silent", "--show-error", "--connect-timeout", "15", "--max-time", "600"]);
-    if prueba.is_none() {
-        c.args(["--proto", "=https"]);
+    if prueba().is_none() {
+        c.args(["--location", "--proto", "=https"]);
     }
-    let s = c.args(args).arg(format!("{}/{archivo}", prueba.as_deref().unwrap_or(FUENTE))).output()?;
+    let s = c.args(args).arg(url).output()?;
     if s.status.success() { Ok(s.stdout) } else { Err(io::Error::other(String::from_utf8_lossy(&s.stderr).into_owned())) }
 }
 
 pub fn buscar() -> Option<String> {
-    let texto = curl("version.txt", &[]).ok()?; // sin internet se reintenta en la próxima vuelta
+    let texto = curl(&publicado("version.txt"), &[]).ok()?; // sin internet se reintenta en la próxima vuelta
     mas_nueva(&String::from_utf8_lossy(&texto), env!("CARGO_PKG_VERSION"))
 }
 
 pub fn descargar(version: &str, destino: &Path) -> io::Result<()> {
-    curl(&format!("Instalar-Oxido-{version}.exe"), &["--output".as_ref(), destino.as_os_str()]).map(drop)
+    curl(&publicado(&format!("Instalar-Oxido-{version}.exe")), &["--output".as_ref(), destino.as_os_str()]).map(drop)
 }
 
 #[cfg(test)]

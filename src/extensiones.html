@@ -7,7 +7,7 @@ html{color-scheme:dark}
 body{min-height:100vh;background:var(--fondo);color:var(--texto);font:15px/1.5 "Segoe UI",system-ui,sans-serif;padding:clamp(28px,7vh,72px) clamp(24px,9vw,140px)}
 main{max-width:820px}
 h1{font-size:44px;letter-spacing:-.035em;line-height:1.1;color:var(--cobre)}
-p{color:var(--tenue);max-width:64ch}h1+p{margin:10px 0 20px}
+p{color:var(--tenue);max-width:64ch}a{color:var(--patina)}h1+p{margin:10px 0 20px}
 button{font:inherit;color:inherit;height:36px;padding:0 14px;background:none;border:1px solid var(--linea);border-radius:4px}
 button:hover{background:var(--panel)}
 button.p{background:var(--patina);border-color:var(--patina);color:#10201c;font-weight:600}
@@ -33,7 +33,7 @@ dialog h2{font-size:21px;margin-bottom:10px;overflow-wrap:anywhere}dialog ul{mar
 [hidden]{display:none!important}
 </style>
 <main><h1>Extensiones</h1>
-<p>Óxido usa extensiones de Chrome que tengas en tu PC, como carpeta o como archivo .zip o .crx. El botón «Agregar a Chrome» de la tienda no funciona aquí.</p>
+<p>Óxido usa extensiones de Chrome. Abre una en la <a href="https://chromewebstore.google.com/">Chrome Web Store</a> y aprieta «Agregar a Óxido», arriba a la derecha. También puedes agregar un archivo o una carpeta de tu PC.</p>
 <div class="f"><button class="p" id="archivo">Agregar un .zip o .crx</button><button id="carpeta">Agregar una carpeta</button></div>
 <div id="e" role="status" hidden></div>
 <ul id="l"></ul></main>
@@ -68,6 +68,8 @@ function fila(x) {
 }
 function recibir(v) {
   $('archivo').disabled = $('carpeta').disabled = false;
+  if (v.espera) { $('archivo').disabled = $('carpeta').disabled = true; decir(v.espera); return; }
+  if (v.aceptar) decir('');
   if (v.error) decir(v.error, true); else if (v.hecho) decir(v.hecho);
   if (v.lista) $('l').replaceChildren(...(v.lista.length ? v.lista.map(fila) : [el('li', 'Todavía no tienes extensiones.')]));
   if (v.aceptar) dialogo('¿Agregar ' + v.aceptar.nombre + '?', v.aceptar.permisos.length ? 'Va a poder:' : 'No pide permisos especiales.', v.aceptar.permisos, 'Agrégala solo si confías en quien la hizo y la bajaste de su sitio oficial.', 'Agregar', () => enviar('confirmar'), () => enviar('cancelar'));

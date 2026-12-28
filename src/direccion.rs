@@ -21,6 +21,13 @@ pub fn resolver(texto: &str) -> String {
     format!("https://www.google.com/search?q={}", codificar(t))
 }
 
+/// Id de la extensión si la dirección es su página en la Chrome Web Store.
+pub fn extension_de_tienda(url: &str) -> Option<&str> {
+    let resto = url.strip_prefix("https://chromewebstore.google.com/")?.split(['?', '#']).next()?;
+    let mut partes = resto.split('/').skip_while(|p| *p != "detail").skip(1);
+    partes.find(|p| p.len() == 32 && p.bytes().all(|b| (b'a'..=b'p').contains(&b)))
+}
+
 /// Lo que llega al abrir el programa: un archivo del disco (.html) o lo mismo que en la barra.
 pub fn desde_argumento(arg: &str) -> String {
     match std::path::absolute(arg) {
@@ -49,7 +56,19 @@ fn codificar(t: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolver, url_de_archivo};
+    use super::{extension_de_tienda, resolver, url_de_archivo};
+
+    #[test]
+    fn tienda() {
+        let id = "ddkjiahejlhfcafbddmgiahcphecmpfh";
+        for u in [format!("ublock-origin-lite/{id}"), format!("{id}?hl=es"), format!("x/{id}/reviews")] {
+            assert_eq!(extension_de_tienda(&format!("https://chromewebstore.google.com/detail/{u}")), Some(id));
+        }
+        for u in ["https://chromewebstore.google.com/", "https://chromewebstore.google.com/detail/x/corto"] {
+            assert_eq!(extension_de_tienda(u), None);
+        }
+        assert_eq!(extension_de_tienda(&format!("https://chromewebstore.google.com.malo.cl/detail/x/{id}")), None);
+    }
 
     #[test]
     fn archivos() {

@@ -33,4 +33,4 @@ Instalador (requiere NSIS), desde `instalador/`: `makensis -DVERSION=<versión> 
 3. Subir todo junto a `main`. Óxido revisa `version.txt` al abrirse y cada 10 minutos.
 
 ## Extensiones
-Acepta extensiones de Chrome (Manifest V3) desde una carpeta, un `.zip` o un `.crx`. El código está en `src/extensiones.rs` y su página en `src/extensiones.html`. Se guardan en `%LOCALAPPDATA%\Oxido\extensiones`.
+Acepta extensiones de Chrome (Manifest V3) desde la Chrome Web Store, una carpeta, un `.zip` o un `.crx`. El código está en `src/extensiones.rs` y su página en `src/extensiones.html`. Se guardan en `%LOCALAPPDATA%\Oxido\extensiones`.

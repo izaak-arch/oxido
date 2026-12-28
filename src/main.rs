@@ -61,6 +61,8 @@ struct Navegador {
     actualizando: bool,
     extensiones: Rc<Extensiones>,
     por_aceptar: Option<extensiones::Lista>,
+    /// Id elegido en la tienda; se descarga cuando la página de extensiones ya puede mostrar el resultado.
+    de_tienda: Option<String>,
     ultimo_estado: String,
     #[cfg(target_os = "linux")]
     caja: gtk::Fixed,
@@ -285,6 +287,13 @@ impl Navegador {
         let r = match cmd {
             "lista" => {
                 self.listar_extensiones();
+                if let Some(id) = self.de_tienda.take() {
+                    self.avisar_extensiones(&serde_json::json!({"espera": "Descargando la extensión desde la Chrome Web Store…"}));
+                    let (base, proxy) = (self.extensiones.base().to_path_buf(), self.proxy.clone());
+                    std::thread::spawn(move || {
+                        let _ = proxy.send_event(Ev::ExtensionLista(Extensiones::con_base(base).de_tienda(&id).map(Some)));
+                    });
+                }
                 return Ok(());
             }
             "carpeta" | "archivo" => {
@@ -365,6 +374,16 @@ impl Navegador {
                 Some(id) => self.activar(id),
                 None => self.nueva(Some(EXTENSIONES))?,
             },
+            "tienda" => {
+                let Some(ext) = self.actual().and_then(|p| direccion::extension_de_tienda(&p.url)).map(String::from) else { return Ok(false) };
+                self.de_tienda = Some(ext);
+                let abierta = self.pestanas.iter().any(|p| es_extensiones(&p.url));
+                self.orden("extensiones")?;
+                // Si la pestaña es nueva, la propia página pide la lista al cargar.
+                if abierta {
+                    self.extension("lista")?;
+                }
+            }
             _ => {
                 let Some(p) = self.actual() else { return Ok(false) };
                 match cmd {
@@ -420,6 +439,7 @@ impl Navegador {
             .collect();
         let estado = serde_json::json!({
             "pestanas": pestanas, "activa": self.activa, "atras": atras, "adelante": adelante,
+            "tienda": self.actual().is_some_and(|p| direccion::extension_de_tienda(&p.url).is_some()),
             "version": self.version_nueva, "actualizando": self.actualizando,
             "maximizada": self.ventana.is_maximized(),
         })
@@ -532,6 +552,7 @@ fn iniciar(ventana: Window, proxy: EventLoopProxy<Ev>, url: Option<&str>) -> wry
         actualizando: false,
         extensiones: Rc::new(Extensiones::new(carpeta_datos().join("extensiones"))),
         por_aceptar: None,
+        de_tienda: None,
         ultimo_estado: String::new(),
         #[cfg(target_os = "linux")]
         caja,

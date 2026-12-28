@@ -209,6 +209,19 @@ impl Extensiones {
         }).collect()
     }
 
+    pub fn de_tienda(&self, id: &str) -> io::Result<Lista> {
+        fs::create_dir_all(&self.base)?;
+        // La tienda solo entrega extensiones compatibles con la versión del motor que se le diga.
+        let version = wry::webview_version().ok().and_then(|v| v.split_whitespace().next().map(String::from)).filter(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.')).unwrap_or_else(|| "140.0.0.0".into());
+        let crx = self.base.join("nueva.crx");
+        let r = crate::actualizar::descargar_extension(id, &version, &crx)
+            .map_err(|e| io::Error::other(format!("No se pudo descargar de la tienda: {e}")))
+            // Sin versión compatible la tienda responde bien, pero sin archivo.
+            .and_then(|_| if fs::metadata(&crx).is_ok_and(|m| m.len() > 0) { self.preparar(&crx) } else { mal("La tienda no entregó esta extensión. Puede que no sea compatible con el motor de Óxido.") });
+        let _ = fs::remove_file(&crx);
+        r
+    }
+
     /// Copia o descomprime lo elegido y revisa que el motor lo pueda usar.
     pub fn preparar(&self, origen: &Path) -> io::Result<Lista> {
         let marca = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
