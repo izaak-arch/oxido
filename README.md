@@ -31,3 +31,6 @@ Instalador (requiere NSIS), desde `instalador/`: `makensis -DVERSION=<versión> 
 1. Subir `version` en `Cargo.toml`.
 2. Ejecutar `bash instalador/compilar-en-linux.sh`, que deja el instalador y `version.txt` en `publicado/`.
 3. Subir todo junto a `main`. Óxido revisa `version.txt` al abrirse y cada 10 minutos.
+
+## Extensiones
+Acepta extensiones de Chrome (Manifest V3) desde una carpeta, un `.zip` o un `.crx`. El código está en `src/extensiones.rs` y su página en `src/extensiones.html`. Se guardan en `%LOCALAPPDATA%\Oxido\extensiones`.

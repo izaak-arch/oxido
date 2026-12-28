@@ -2,8 +2,10 @@
 
 mod actualizar;
 mod direccion;
+mod extensiones;
 
-use std::{borrow::Cow, fs, io, path::{Path, PathBuf}, time::Duration};
+use std::{borrow::Cow, fs, io, path::{Path, PathBuf}, rc::Rc, time::Duration};
+use extensiones::Extensiones;
 use tao::{
     dpi::{LogicalPosition, LogicalSize},
     event::{Event, WindowEvent},
@@ -14,6 +16,7 @@ use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBu
 
 const ALTO_BARRA: f64 = 88.0;
 const INICIO: &str = "oxido://localhost/inicio";
+const EXTENSIONES: &str = "oxido://localhost/extensiones";
 const BUSCAR_VERSION: Duration = Duration::from_secs(600);
 const SONDEO: Duration = Duration::from_millis(250);
 
@@ -22,6 +25,11 @@ enum Ev {
     Barra(String),
     /// Atajo de teclado llegado desde una página (no confiable): solo órdenes sin argumento.
     Atajo(u32, String),
+    /// Orden de la página de extensiones, comprobada por su dirección de origen.
+    Extension(String),
+    ExtensionLista(io::Result<Option<extensiones::Lista>>),
+    /// Respuesta del motor para la página de extensiones, y si hay que volver a pedir la lista.
+    ExtensionAviso(serde_json::Value, bool),
     Titulo(u32, String),
     Carga(u32, bool),
     Abrir(String),
@@ -51,13 +59,22 @@ struct Navegador {
     completa: bool,
     version_nueva: Option<String>,
     actualizando: bool,
+    extensiones: Rc<Extensiones>,
+    por_aceptar: Option<extensiones::Lista>,
     ultimo_estado: String,
     #[cfg(target_os = "linux")]
     caja: gtk::Fixed,
 }
 
-/// Sirve las páginas internas incluidas en el ejecutable.
+/// Lo común a todas las vistas: páginas internas y opciones del motor, que deben ser idénticas entre ellas.
 fn con_paginas(b: WebViewBuilder<'_>, primera: bool) -> WebViewBuilder<'_> {
+    #[cfg(windows)]
+    let b = {
+        use wry::WebViewBuilderExtWindows;
+        // Los valores por defecto de wry apagan SmartScreen; aquí se conservan los demás y no ese.
+        b.with_browser_extensions_enabled(true)
+            .with_additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required")
+    };
     // En Linux el protocolo se registra una sola vez por contexto; en Windows, una por vista.
     if !primera && cfg!(target_os = "linux") {
         return b;
@@ -65,10 +82,13 @@ fn con_paginas(b: WebViewBuilder<'_>, primera: bool) -> WebViewBuilder<'_> {
     b.with_custom_protocol("oxido".into(), |_, pedido| {
         let html = match pedido.uri().path() {
             "/barra" => include_str!("barra.html"),
+            "/extensiones" => include_str!("extensiones.html"),
             _ => include_str!("inicio.html"),
         };
         Response::builder()
             .header("Content-Type", "text/html; charset=utf-8")
+            // Que ninguna página las ponga dentro de la suya para engañar con los clics.
+            .header("Content-Security-Policy", "frame-ancestors 'none'")
             .body(Cow::Borrowed(html.as_bytes()))
             .unwrap()
     })
@@ -76,6 +96,10 @@ fn con_paginas(b: WebViewBuilder<'_>, primera: bool) -> WebViewBuilder<'_> {
 
 fn es_inicio(url: &str) -> bool {
     ["oxido://localhost/", "http://oxido.localhost/", "https://oxido.localhost/"].iter().any(|p| url.starts_with(p))
+}
+
+fn es_extensiones(url: &str) -> bool {
+    es_inicio(url) && url.ends_with("/extensiones")
 }
 
 fn marco(ventana: &Window, y: f64, alto: Option<f64>) -> Rect {
@@ -105,7 +129,13 @@ impl Navegador {
             .with_clipboard(true)
             .with_initialization_script_for_main_only(include_str!("atajos.js"), true)
             .with_ipc_handler(move |m| {
-                let _ = p1.send_event(Ev::Atajo(id, m.into_body()));
+                // La dirección la informa el motor junto con el mensaje: una página no la puede fingir.
+                let interna = es_inicio(&m.uri().to_string());
+                let texto = m.into_body();
+                let _ = p1.send_event(match texto.strip_prefix("ext ") {
+                    Some(o) if interna => Ev::Extension(o.into()),
+                    _ => Ev::Atajo(id, texto),
+                });
             })
             .with_document_title_changed_handler(move |t| {
                 let _ = p2.send_event(Ev::Titulo(id, t));
@@ -214,9 +244,97 @@ impl Navegador {
     /// Lanza el instalador, que espera a que Óxido se cierre y lo vuelve a abrir con las mismas pestañas.
     fn instalar(&self, instalador: &Path) -> io::Result<()> {
         std::process::Command::new(instalador).args(["/S", "/REABRIR"]).spawn()?;
-        for (i, p) in self.pestanas.iter().filter(|p| !es_inicio(&p.url)).enumerate() {
+        for (i, p) in self.pestanas.iter().filter(|p| !es_inicio(&p.url) && !p.url.starts_with("chrome-extension:")).enumerate() {
             // Si una pestaña no se pudo anotar, no vale la pena frenar la actualización.
             let _ = fs::write(carpeta_datos().join("enlaces").join(format!("0-{i:04}")), &p.url);
+        }
+        Ok(())
+    }
+
+    fn avisar_extensiones(&self, v: &serde_json::Value) {
+        for p in self.pestanas.iter().filter(|p| p.vista.url().is_ok_and(|u| es_extensiones(&u))) {
+            let _ = p.vista.evaluate_script(&format!("window.recibir && recibir({v})"));
+        }
+    }
+
+    fn listar_extensiones(&self) {
+        let (ext, proxy) = (self.extensiones.clone(), self.proxy.clone());
+        let r = extensiones::motor::listar(&self.barra, move |l| {
+            let v = match l {
+                Ok(l) => serde_json::json!({"lista": ext.fichas(&l)}),
+                Err(e) => serde_json::json!({"lista": [], "error": format!("No se pudo leer la lista: {e}")}),
+            };
+            let _ = proxy.send_event(Ev::ExtensionAviso(v, false));
+        });
+        if let Err(e) = r {
+            self.avisar_extensiones(&serde_json::json!({"lista": [], "error": format!("Este PC necesita una versión más nueva de WebView2 para usar extensiones. Detalle: {e}")}));
+        }
+    }
+
+    /// Órdenes de la página de extensiones: "comando id".
+    fn extension(&mut self, texto: &str) -> wry::Result<()> {
+        let (cmd, id) = texto.split_once(' ').unwrap_or((texto, ""));
+        let (ext, proxy) = (self.extensiones.clone(), self.proxy.clone());
+        let responder = move |hecho: &str, r: Result<(), String>| {
+            let v = match r {
+                Ok(()) => serde_json::json!({"hecho": hecho}),
+                Err(e) => serde_json::json!({"error": format!("No funcionó. Detalle: {e}")}),
+            };
+            let _ = proxy.send_event(Ev::ExtensionAviso(v, true));
+        };
+        let r = match cmd {
+            "lista" => {
+                self.listar_extensiones();
+                return Ok(());
+            }
+            "carpeta" | "archivo" => {
+                let (archivo, base, proxy) = (cmd == "archivo", self.extensiones.base().to_path_buf(), self.proxy.clone());
+                // En otro hilo, para que la ventana de Windows y la copia no congelen el navegador.
+                std::thread::spawn(move || {
+                    let r = extensiones::elegir(archivo).map(|o| Extensiones::con_base(base).preparar(&o)).transpose();
+                    let _ = proxy.send_event(Ev::ExtensionLista(r));
+                });
+                return Ok(());
+            }
+            "cancelar" => {
+                if let Some(l) = self.por_aceptar.take() {
+                    ext.descartar(l);
+                }
+                return Ok(());
+            }
+            "confirmar" => {
+                let Some(l) = self.por_aceptar.take() else { return Ok(()) };
+                let carpeta = l.carpeta.clone();
+                extensiones::motor::agregar(&self.barra, &carpeta, move |r| {
+                    let r = r.map_err(|e| e.to_string()).and_then(|id| ext.anotar(&id, &l.carpeta).map_err(|e| e.to_string()));
+                    if r.is_err() {
+                        ext.descartar(l);
+                    }
+                    responder("Extensión agregada. Recarga las páginas abiertas para que empiece a funcionar.", r);
+                })
+            }
+            "activar" | "desactivar" => {
+                let si = cmd == "activar";
+                extensiones::motor::cambiar(&self.barra, id.into(), Some(si), move |r| {
+                    responder(if si { "Extensión activada" } else { "Extensión desactivada" }, r.map_err(|e| e.to_string()))
+                })
+            }
+            "quitar" => {
+                let id = id.to_string();
+                extensiones::motor::cambiar(&self.barra, id.clone(), None, move |r| {
+                    responder("Extensión quitada", r.map_err(|e| e.to_string()).and_then(|_| ext.olvidar(&id).map_err(|e| e.to_string())))
+                })
+            }
+            "abrir" | "opciones" => {
+                if let Some(u) = ext.direccion(id, cmd == "abrir") {
+                    self.nueva(Some(&u))?;
+                }
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        if let Err(e) = r {
+            self.avisar_extensiones(&serde_json::json!({"error": format!("No funcionó. Detalle: {e}")}));
         }
         Ok(())
     }
@@ -243,6 +361,10 @@ impl Navegador {
                 }
             }
             "lista" => self.ultimo_estado.clear(),
+            "extensiones" => match self.pestanas.iter().find(|p| es_extensiones(&p.url)).map(|p| p.id) {
+                Some(id) => self.activar(id),
+                None => self.nueva(Some(EXTENSIONES))?,
+            },
             _ => {
                 let Some(p) = self.actual() else { return Ok(false) };
                 match cmd {
@@ -408,6 +530,8 @@ fn iniciar(ventana: Window, proxy: EventLoopProxy<Ev>, url: Option<&str>) -> wry
         completa: false,
         version_nueva: None,
         actualizando: false,
+        extensiones: Rc::new(Extensiones::new(carpeta_datos().join("extensiones"))),
+        por_aceptar: None,
         ultimo_estado: String::new(),
         #[cfg(target_os = "linux")]
         caja,
@@ -529,6 +653,28 @@ fn main() {
                     Ev::Carga(id, c) => {
                         if let Some(p) = nav.pestanas.iter_mut().find(|p| p.id == id) {
                             p.cargando = c;
+                        }
+                    }
+                    Ev::Extension(o) => salir = nav.extension(&o).map(|_| false),
+                    Ev::ExtensionLista(r) => {
+                        if let Some(l) = nav.por_aceptar.take() {
+                            nav.extensiones.descartar(l);
+                        }
+                        let v = match r {
+                            Ok(Some(l)) => {
+                                let v = serde_json::json!({"aceptar": l.ficha});
+                                nav.por_aceptar = Some(l);
+                                v
+                            }
+                            Ok(None) => serde_json::json!({}),
+                            Err(e) => serde_json::json!({"error": e.to_string()}),
+                        };
+                        nav.avisar_extensiones(&v);
+                    }
+                    Ev::ExtensionAviso(v, relistar) => {
+                        nav.avisar_extensiones(&v);
+                        if relistar {
+                            nav.listar_extensiones();
                         }
                     }
                     Ev::VersionNueva(v) => nav.version_nueva = Some(v),
