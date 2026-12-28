@@ -18,7 +18,37 @@ pub fn resolver(texto: &str) -> String {
             return format!("https://{t}");
         }
     }
-    format!("https://www.google.com/search?q={}", codificar(t))
+    buscar(t)
+}
+
+pub fn buscar(texto: &str) -> String {
+    format!("https://www.google.com/search?q={}", codificar(texto.trim()))
+}
+
+/// Lo contrario de `buscar`: el texto, si la dirección es una búsqueda de Google.
+pub fn texto_buscado(url: &str) -> Option<String> {
+    let (host, resto) = url.split_once("://")?.1.split_once('/')?;
+    let consulta = resto.strip_prefix("search?")?;
+    if !host.strip_prefix("www.").unwrap_or(host).starts_with("google.") {
+        return None;
+    }
+    let q = consulta.split(['&', '#']).find_map(|p| p.strip_prefix("q="))?.replace('+', " ");
+    let (b, mut r, mut i) = (q.as_bytes(), vec![], 0);
+    while i < b.len() {
+        let hex = b.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        match hex.filter(|_| b[i] == b'%') {
+            Some(h) => {
+                r.push(h);
+                i += 3;
+            }
+            None => {
+                r.push(b[i]);
+                i += 1;
+            }
+        }
+    }
+    let t = String::from_utf8_lossy(&r).trim().to_string();
+    (!t.is_empty()).then_some(t)
 }
 
 /// Id de la extensión si la dirección es su página en la Chrome Web Store.
@@ -44,7 +74,7 @@ fn url_de_archivo(ruta: &str) -> String {
     if ruta.starts_with("//") { format!("file:{ruta}") } else { format!("file:///{}", ruta.trim_start_matches('/')) }
 }
 
-fn codificar(t: &str) -> String {
+pub fn codificar(t: &str) -> String {
     t.bytes()
         .map(|b| match b {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
@@ -56,7 +86,18 @@ fn codificar(t: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{extension_de_tienda, resolver, url_de_archivo};
+    use super::{buscar, extension_de_tienda, resolver, texto_buscado, url_de_archivo};
+
+    #[test]
+    fn busquedas_de_ida_y_vuelta() {
+        for t in ["gatos con sueño", "50% + iva & más", "%zz", "日本"] {
+            assert_eq!(texto_buscado(&buscar(t)).as_deref(), Some(t));
+        }
+        assert_eq!(texto_buscado("https://www.google.cl/search?hl=es&q=a+b&x=1").as_deref(), Some("a b"));
+        for u in ["https://www.google.com/maps?q=a", "https://malo.cl/search?q=a", "https://www.google.com/search?q="] {
+            assert_eq!(texto_buscado(u), None);
+        }
+    }
 
     #[test]
     fn tienda() {

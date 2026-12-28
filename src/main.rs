@@ -3,9 +3,11 @@
 mod actualizar;
 mod direccion;
 mod extensiones;
+mod historial;
 
-use std::{borrow::Cow, fs, io, path::{Path, PathBuf}, rc::Rc, time::Duration};
+use std::{borrow::Cow, fs, io, path::{Path, PathBuf}, rc::Rc, time::{Duration, Instant}};
 use extensiones::Extensiones;
+use historial::Historial;
 use tao::{
     dpi::{LogicalPosition, LogicalSize},
     event::{Event, WindowEvent},
@@ -30,6 +32,10 @@ enum Ev {
     ExtensionLista(io::Result<Option<extensiones::Lista>>),
     /// Respuesta del motor para la página de extensiones, y si hay que volver a pedir la lista.
     ExtensionAviso(serde_json::Value, bool),
+    /// Orden de la pantalla inicial, comprobada por su dirección de origen.
+    Inicio(u32, String),
+    /// Búsquedas parecidas para la consulta número tanto de la barra.
+    Similares(u32, Vec<String>),
     Titulo(u32, String),
     Carga(u32, bool),
     Abrir(String),
@@ -44,6 +50,8 @@ struct Pestana {
     vista: WebView,
     titulo: String,
     url: String,
+    /// Última dirección anotada en el historial.
+    anotada: String,
     cargando: bool,
 }
 
@@ -63,6 +71,10 @@ struct Navegador {
     por_aceptar: Option<extensiones::Lista>,
     /// Id elegido en la tienda; se descarga cuando la página de extensiones ya puede mostrar el resultado.
     de_tienda: Option<String>,
+    historial: Historial,
+    guardado: Instant,
+    /// Alto que ocupa la lista de sugerencias bajo la barra.
+    alto_lista: f64,
     ultimo_estado: String,
     #[cfg(target_os = "linux")]
     caja: gtk::Fixed,
@@ -100,6 +112,27 @@ fn es_inicio(url: &str) -> bool {
     ["oxido://localhost/", "http://oxido.localhost/", "https://oxido.localhost/"].iter().any(|p| url.starts_with(p))
 }
 
+/// Hace que las vistas se respeten al superponerse y, si se pide, pone esta encima de las demás.
+#[cfg(windows)]
+fn apilar(vista: &WebView, encima: bool) {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetWindowLongPtrW(v: *mut c_void, i: i32) -> isize;
+        fn SetWindowLongPtrW(v: *mut c_void, i: i32, x: isize) -> isize;
+        fn SetWindowPos(v: *mut c_void, tras: *mut c_void, x: i32, y: i32, an: i32, al: i32, modo: u32) -> i32;
+    }
+    let mut v = Default::default();
+    unsafe {
+        if wry::WebViewExtWindows::controller(vista).ParentWindow(&mut v).is_ok() {
+            // GWL_STYLE con WS_CLIPSIBLINGS; después HWND_TOP sin mover, cambiar de tamaño ni activar.
+            SetWindowLongPtrW(v.0, -16, GetWindowLongPtrW(v.0, -16) | 0x0400_0000);
+            if encima {
+                SetWindowPos(v.0, std::ptr::null_mut(), 0, 0, 0, 0, 0x13);
+            }
+        }
+    }
+}
 fn es_extensiones(url: &str) -> bool {
     es_inicio(url) && url.ends_with("/extensiones")
 }
@@ -134,8 +167,9 @@ impl Navegador {
                 // La dirección la informa el motor junto con el mensaje: una página no la puede fingir.
                 let interna = es_inicio(&m.uri().to_string());
                 let texto = m.into_body();
-                let _ = p1.send_event(match texto.strip_prefix("ext ") {
-                    Some(o) if interna => Ev::Extension(o.into()),
+                let _ = p1.send_event(match texto.split_once(' ') {
+                    Some(("ext", o)) if interna => Ev::Extension(o.into()),
+                    Some(("inicio", o)) if interna => Ev::Inicio(id, o.into()),
                     _ => Ev::Atajo(id, texto),
                 });
             })
@@ -161,11 +195,14 @@ impl Navegador {
         if let Err(e) = mostrar_descargas(&vista) {
             avisar_error(&format!("Esta pestaña no podrá mostrar las descargas: {e}"));
         }
+        #[cfg(windows)]
+        apilar(&vista, false);
         self.pestanas.push(Pestana {
             id,
             vista,
             titulo: String::new(),
             url: url.unwrap_or(INICIO).into(),
+            anotada: String::new(),
             cargando: true,
         });
         self.activar(id);
@@ -177,7 +214,7 @@ impl Navegador {
 
     fn activar(&mut self, id: u32) {
         let Some(nueva) = self.pestanas.iter().find(|p| p.id == id) else { return };
-        let _ = nueva.vista.set_bounds(marco(&self.ventana, if self.completa { 0.0 } else { ALTO_BARRA }, None));
+        let _ = nueva.vista.set_bounds(self.marco_pagina());
         let _ = nueva.vista.set_visible(true);
         let _ = nueva.vista.focus();
         for p in self.pestanas.iter().filter(|p| p.id != id) {
@@ -251,6 +288,57 @@ impl Navegador {
             let _ = fs::write(carpeta_datos().join("enlaces").join(format!("0-{i:04}")), &p.url);
         }
         Ok(())
+    }
+
+    /// Anota en el historial la página de una pestaña, si cambió, o su título nuevo.
+    fn anotar(&mut self, id: u32) {
+        let Some(p) = self.pestanas.iter_mut().find(|p| p.id == id) else { return };
+        let Ok(url) = p.vista.url() else { return };
+        let nueva = p.anotada != url;
+        self.historial.visitar(&url, &p.titulo, nueva);
+        p.anotada = url;
+    }
+
+    fn guardar_historial(&mut self) {
+        self.guardado = Instant::now();
+        // Perder el historial no debe interrumpir la navegación.
+        if let Err(e) = self.historial.guardar() {
+            eprintln!("no se pudo guardar el historial: {e}");
+        }
+    }
+
+    /// Órdenes de la pantalla inicial.
+    fn inicio(&mut self, id: u32, texto: &str) -> wry::Result<()> {
+        let (cmd, arg) = texto.split_once(' ').unwrap_or((texto, ""));
+        match cmd {
+            "datos" => {}
+            "escribir" => {
+                self.enfocar_direccion();
+                return Ok(());
+            }
+            "buscar" => {
+                if let Some(p) = self.pestanas.iter().find(|p| p.id == id) {
+                    p.vista.load_url(&direccion::buscar(arg))?;
+                }
+                return Ok(());
+            }
+            "olvidar" => self.olvidar(arg),
+            "borrar" => self.historial.borrar(),
+            "similares" => self.historial.poner_similares(arg == "si"),
+            _ => return Ok(()),
+        }
+        // Solo a la propia página: si ya navegó a otra, el historial no sale de aquí.
+        if let Some(p) = self.pestanas.iter().find(|p| p.id == id && p.vista.url().is_ok_and(|u| es_inicio(&u))) {
+            p.vista.evaluate_script(&format!("window.recibir && recibir({})", self.historial.resumen()))?;
+        }
+        Ok(())
+    }
+
+    /// "b texto" para una búsqueda o "p dirección" para una página.
+    fn olvidar(&mut self, arg: &str) {
+        if let Some((tipo, que)) = arg.split_once(' ') {
+            self.historial.olvidar(tipo == "b", que);
+        }
     }
 
     fn avisar_extensiones(&self, v: &serde_json::Value) {
@@ -374,6 +462,29 @@ impl Navegador {
                 Some(id) => self.activar(id),
                 None => self.nueva(Some(EXTENSIONES))?,
             },
+            // "número texto": el número deja descartar respuestas que llegan tarde.
+            "sugerir" | "similares" => {
+                let (n, t) = arg.split_once(' ').unwrap_or((arg, ""));
+                let n: u32 = n.parse().unwrap_or(0);
+                if cmd == "sugerir" {
+                    self.barra.evaluate_script(&format!("sugerencias({n}, {})", serde_json::Value::from(self.historial.sugerir(t))))?;
+                } else if self.historial.similares {
+                    let (t, proxy) = (t.to_string(), self.proxy.clone());
+                    std::thread::spawn(move || proxy.send_event(Ev::Similares(n, actualizar::similares(&t))).is_ok());
+                }
+            }
+            "olvidar" => self.olvidar(arg),
+            "altura" => {
+                let antes = self.alto_lista;
+                self.alto_lista = arg.parse::<f64>().ok().filter(|a| a.is_finite()).unwrap_or(0.0).clamp(0.0, 600.0);
+                if self.alto_lista != antes {
+                    self.acomodar();
+                }
+                #[cfg(windows)]
+                if self.alto_lista > 0.0 && antes == 0.0 {
+                    apilar(&self.barra, true);
+                }
+            }
             "tienda" => {
                 let Some(ext) = self.actual().and_then(|p| direccion::extension_de_tienda(&p.url)).map(String::from) else { return Ok(false) };
                 self.de_tienda = Some(ext);
@@ -387,8 +498,8 @@ impl Navegador {
             _ => {
                 let Some(p) = self.actual() else { return Ok(false) };
                 match cmd {
-                    "ir" if !arg.trim().is_empty() => {
-                        p.vista.load_url(&direccion::resolver(arg))?;
+                    "ir" | "buscar" if !arg.trim().is_empty() => {
+                        p.vista.load_url(&if cmd == "ir" { direccion::resolver(arg) } else { direccion::buscar(arg) })?;
                         p.vista.focus()?;
                     }
                     "atras" => p.vista.go_back()?,
@@ -457,10 +568,16 @@ impl Navegador {
         }
     }
 
+    fn marco_pagina(&self) -> Rect {
+        // En Windows la lista de sugerencias tapa la página; GTK no apila vistas, así que ahí la empuja.
+        let lista = if cfg!(windows) { 0.0 } else { self.alto_lista };
+        marco(&self.ventana, if self.completa { 0.0 } else { ALTO_BARRA + lista }, None)
+    }
+
     fn acomodar(&self) {
-        let _ = self.barra.set_bounds(marco(&self.ventana, 0.0, Some(ALTO_BARRA)));
+        let _ = self.barra.set_bounds(marco(&self.ventana, 0.0, Some(ALTO_BARRA + self.alto_lista)));
         if let Some(p) = self.actual() {
-            let _ = p.vista.set_bounds(marco(&self.ventana, if self.completa { 0.0 } else { ALTO_BARRA }, None));
+            let _ = p.vista.set_bounds(self.marco_pagina());
         }
     }
 }
@@ -553,6 +670,9 @@ fn iniciar(ventana: Window, proxy: EventLoopProxy<Ev>, url: Option<&str>) -> wry
         extensiones: Rc::new(Extensiones::new(carpeta_datos().join("extensiones"))),
         por_aceptar: None,
         de_tienda: None,
+        historial: Historial::abrir(carpeta_datos().join("historial.json")),
+        guardado: Instant::now(),
+        alto_lista: 0.0,
         ultimo_estado: String::new(),
         #[cfg(target_os = "linux")]
         caja,
@@ -670,10 +790,14 @@ fn main() {
                         if let Some(p) = nav.pestanas.iter_mut().find(|p| p.id == id) {
                             p.titulo = t;
                         }
+                        nav.anotar(id);
                     }
                     Ev::Carga(id, c) => {
                         if let Some(p) = nav.pestanas.iter_mut().find(|p| p.id == id) {
                             p.cargando = c;
+                        }
+                        if !c {
+                            nav.anotar(id);
                         }
                     }
                     Ev::Extension(o) => salir = nav.extension(&o).map(|_| false),
@@ -706,7 +830,16 @@ fn main() {
                             avisar_error(&format!("No se pudo actualizar. Puedes intentarlo de nuevo.\n\nDetalle: {e}"));
                         }
                     },
-                    Ev::Pulso => salir = nav.recibir_enlaces().map(|_| false),
+                    Ev::Inicio(id, o) => salir = nav.inicio(id, &o).map(|_| false),
+                    Ev::Similares(n, l) => {
+                        let _ = nav.barra.evaluate_script(&format!("similares({n}, {})", serde_json::Value::from(l)));
+                    }
+                    Ev::Pulso => {
+                        if nav.guardado.elapsed() > Duration::from_secs(10) {
+                            nav.guardar_historial();
+                        }
+                        salir = nav.recibir_enlaces().map(|_| false);
+                    }
                     Ev::Abrir(url) => salir = nav.nueva(Some(&url)).map(|_| false),
                 }
                 nav.sincronizar();
@@ -714,7 +847,10 @@ fn main() {
             _ => {}
         }
         match salir {
-            Ok(true) => *flujo = ControlFlow::Exit,
+            Ok(true) => {
+                nav.guardar_historial();
+                *flujo = ControlFlow::Exit
+            }
             Ok(false) => {}
             Err(e) => avisar_error(&format!("Algo falló: {e}")),
         }

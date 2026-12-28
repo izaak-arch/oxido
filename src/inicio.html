@@ -3,28 +3,96 @@
 <style>
 :root{--fondo:#1d1a18;--panel:#2a2522;--linea:#3d3530;--texto:#f1e9e2;--tenue:#a89a8f;--cobre:#e08a55;--patina:#5fbfa8}
 *{box-sizing:border-box;margin:0}
-body{min-height:100vh;background:var(--fondo);color:var(--texto);font:15px/1.5 "Segoe UI",system-ui,sans-serif;padding:clamp(32px,12vh,120px) clamp(24px,9vw,140px)}
-h1{font-size:clamp(52px,9vw,112px);font-weight:700;letter-spacing:-.05em;line-height:1;color:var(--cobre)}
-p{color:var(--tenue);margin-top:14px;max-width:46ch}
-kbd{font:inherit;color:var(--texto);background:var(--panel);padding:1px 7px;border-radius:3px}
-h2{font-size:15px;font-weight:600;margin:56px 0 6px}
-ul{list-style:none;padding:0;columns:260px;column-gap:40px}
-li{break-inside:avoid;border-bottom:1px solid var(--linea)}
-a{display:block;padding:11px 0;color:var(--texto);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-a:hover{color:var(--patina)}a:focus-visible{outline:2px solid var(--patina)}
+html{color-scheme:dark}
+body{position:relative;min-height:100vh;overflow-x:hidden;background:var(--fondo);color:var(--texto);font:15px/1.45 "Segoe UI",system-ui,sans-serif}
+/* El anillo de Óxido, enorme y cortado por el borde. */
+#anillo{position:fixed;right:-190px;top:-210px;width:620px;height:620px;pointer-events:none}
+main{position:relative;max-width:1080px;margin:auto;padding:clamp(28px,8vh,88px) 40px 40px}
+#hora{font-size:clamp(72px,12vw,136px);font-weight:700;letter-spacing:-.06em;line-height:.95;font-variant-numeric:tabular-nums}
+#dia{color:var(--cobre);font-size:20px;margin:10px 0 28px}#dia::first-letter{text-transform:uppercase}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:default}
+:focus-visible{outline:2px solid var(--patina);outline-offset:2px}
+#buscar{display:flex;align-items:center;gap:12px;width:min(600px,100%);height:52px;padding:0 18px;background:var(--panel);border-bottom:3px solid var(--cobre);border-radius:6px 6px 0 0;color:var(--tenue);font-size:16px;cursor:text}
+#buscar:hover{color:var(--texto)}
+svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#buscar svg{width:20px;height:20px}
+h2{font-size:15px;font-weight:600;margin-bottom:10px}
+#sitios{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:12px;padding:0;margin:40px 0 0;list-style:none}
+#sitios a{display:block;padding:14px 10px 12px;border-radius:6px;background:var(--panel);text-align:center;color:var(--texto);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}
+#sitios a:hover{background:var(--linea)}
+#sitios i{display:grid;place-items:center;width:44px;height:44px;margin:0 auto 10px;border-radius:50%;font-style:normal;font-weight:700;font-size:20px;color:#1d1a18}
+#col{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:36px 44px;margin-top:40px}
+#col ul{list-style:none;padding:0;border-top:1px solid var(--linea)}
+#col li{display:flex;align-items:center;border-bottom:1px solid var(--linea)}
+#col li>:first-child{flex:1;min-width:0;display:block;padding:9px 0;text-align:left;color:var(--texto);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#col li>:first-child:hover{color:var(--patina)}
+.x{flex:none;width:28px;height:28px;border-radius:4px;display:grid;place-items:center;color:var(--tenue);opacity:0}
+li:hover .x,.x:focus-visible{opacity:1}.x:hover{background:var(--panel);color:var(--texto)}.x svg{width:10px;height:10px}
+#vacio{margin-top:36px;color:var(--tenue);max-width:52ch}
+footer{display:flex;flex-wrap:wrap;gap:10px 28px;align-items:center;margin-top:48px;color:var(--tenue);font-size:14px}
+footer label{display:flex;gap:10px;align-items:center}
+input{appearance:none;-webkit-appearance:none;width:36px;height:20px;border-radius:10px;background:var(--linea);position:relative}
+input::after{content:"";position:absolute;left:3px;top:3px;width:14px;height:14px;border-radius:50%;background:var(--texto)}
+input:checked{background:var(--patina)}input:checked::after{left:19px;background:#10201c}
+footer button{color:var(--tenue);text-decoration:underline;text-underline-offset:3px}footer button:hover{color:var(--texto)}
+dialog{margin:auto;width:min(440px,calc(100vw - 48px));padding:24px;border:1px solid var(--linea);border-radius:6px;background:var(--panel);color:var(--texto)}dialog::backdrop{background:#000a}
+dialog p{color:var(--tenue);margin:0 0 20px}dialog h2{font-size:20px}dialog div{display:flex;justify-content:flex-end;gap:8px}
+dialog button{height:36px;padding:0 14px;border:1px solid var(--linea);border-radius:4px}#si{background:var(--cobre);border-color:var(--cobre);color:#24130a;font-weight:600}
+[hidden]{display:none!important}
 </style>
-<h1>Óxido</h1>
-<p>Escribe arriba una dirección o lo que quieras buscar. Con <kbd>Ctrl</kbd> <kbd>L</kbd> vuelves a la barra desde cualquier página.</p>
-<h2>Favoritos</h2><ul id="l"></ul><p id="v">Todavía no guardas ninguno. Abre una página y usa el marcador a la derecha de la barra.</p>
+<svg id="anillo" viewBox="0 0 620 620" aria-hidden="true"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e08a55"/><stop offset="1" stop-color="#7a3d1e"/></linearGradient></defs><circle cx="310" cy="310" r="215" stroke="url(#g)" stroke-width="112"/><circle cx="112" cy="452" r="92" fill="#1d1a18" stroke="none"/><circle cx="112" cy="452" r="58" fill="#5fbfa8" stroke="none"/></svg>
+<main>
+<div id="hora"></div><p id="dia"></p>
+<button id="buscar"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>Busca o escribe una dirección</button>
+<ul id="sitios" aria-label="Más visitados"></ul>
+<div id="col"><section id="cf"><h2>Favoritos</h2><ul id="f"></ul></section><section id="cb"><h2>Búsquedas recientes</h2><ul id="b"></ul></section><section id="cp"><h2>Seguir donde ibas</h2><ul id="p"></ul></section></div>
+<p id="vacio" hidden>Aquí van a aparecer tus páginas más visitadas y lo que busques. Con el marcador de la barra guardas favoritos.</p>
+<footer><label><input type="checkbox" role="switch" id="sim">Sugerir búsquedas de Google mientras escribo</label><button id="borrar">Borrar historial</button></footer>
+</main>
+<dialog id="d" aria-labelledby="dt"><h2 id="dt">¿Borrar el historial?</h2><p>Se olvida todo lo que buscaste y visitaste en Óxido. Tus favoritos y sesiones se quedan.</p><div><button id="no">Cancelar</button><button id="si">Borrar</button></div></dialog>
 <script>
-function pintar() {
-  const f = JSON.parse(localStorage.favoritos || '[]').filter(x => /^(https?|file):/i.test(x.url));
-  document.getElementById('v').hidden = f.length > 0;
-  document.getElementById('l').replaceChildren(...f.map(x => {
-    const li = document.createElement('li'), a = document.createElement('a');
-    a.href = a.title = x.url; a.textContent = x.titulo; li.append(a); return li;
-  }));
+const $ = id => document.getElementById(id), enviar = o => window.ipc.postMessage('inicio ' + o);
+let datos = null;
+function reloj() {
+  const a = new Date();
+  $('hora').textContent = a.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit', hour12: false });
+  $('dia').textContent = a.toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'long' });
+  setTimeout(reloj, 60000 - a % 60000);
 }
-addEventListener('storage', pintar); pintar();
+const web = u => /^(https?|file):/i.test(u);
+const COLORES = ['#e08a55', '#5fbfa8', '#e6c36a', '#d98fa0', '#8fb7de', '#b9c97a', '#c7a6e0'];
+function sitio(s) {
+  const li = document.createElement('li'), a = document.createElement('a'), i = document.createElement('i');
+  let n = 0; for (const c of s.host) n = (n * 31 + c.charCodeAt(0)) >>> 0;
+  i.style.background = COLORES[n % COLORES.length]; i.textContent = s.host[0].toUpperCase(); i.ariaHidden = true;
+  a.href = s.q; a.title = s.t || s.host; a.append(i, s.host); li.append(a);
+  return li;
+}
+function fila(texto, url, quitar, buscar) {
+  const li = document.createElement('li'), a = document.createElement(buscar ? 'button' : 'a'), x = document.createElement('button');
+  a.textContent = a.title = texto; buscar ? a.onclick = buscar : a.href = url;
+  x.className = 'x'; x.title = 'Quitar'; x.setAttribute('aria-label', 'Quitar ' + texto); x.innerHTML = '<svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8"/></svg>'; x.onclick = quitar;
+  li.append(a, x);
+  return li;
+}
+function pintar() {
+  const fav = JSON.parse(localStorage.favoritos || '[]').filter(x => web(x.url)), v = datos || { sitios: [], busquedas: [], paginas: [] };
+  $('sitios').replaceChildren(...v.sitios.map(sitio));
+  $('f').replaceChildren(...fav.map(x => fila(x.titulo, x.url, () => { localStorage.favoritos = JSON.stringify(JSON.parse(localStorage.favoritos).filter(y => y.url !== x.url)); pintar(); })));
+  $('b').replaceChildren(...v.busquedas.map(x => fila(x.q, null, () => enviar('olvidar b ' + x.q), () => enviar('buscar ' + x.q))));
+  $('p').replaceChildren(...v.paginas.map(x => fila(x.t || x.c, x.q, () => enviar('olvidar p ' + x.q))));
+  $('cf').hidden = !fav.length; $('cb').hidden = !v.busquedas.length; $('cp').hidden = !v.paginas.length;
+  $('vacio').hidden = !datos || fav.length + v.busquedas.length + v.paginas.length > 0;
+  $('borrar').hidden = !v.busquedas.length && !v.paginas.length;
+}
+function recibir(v) { datos = v; $('sim').checked = v.similares; pintar(); }
+$('buscar').onclick = () => enviar('escribir');
+$('sim').onchange = () => enviar('similares ' + ($('sim').checked ? 'si' : 'no'));
+$('borrar').onclick = () => { $('d').showModal(); $('no').focus(); };
+$('no').onclick = () => $('d').close();
+$('si').onclick = () => { $('d').close(); enviar('borrar'); };
+addEventListener('storage', pintar);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) enviar('datos'); });
+reloj(); pintar(); enviar('datos');
 </script>
 </html>

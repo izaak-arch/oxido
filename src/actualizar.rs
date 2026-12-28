@@ -36,6 +36,18 @@ pub fn descargar_extension(id: &str, version_motor: &str, destino: &Path) -> io:
     curl(&url, &["--output".as_ref(), destino.as_os_str()]).map(drop)
 }
 
+/// Búsquedas parecidas a lo escrito, según Google. Si falla, simplemente no hay.
+pub fn similares(texto: &str) -> Vec<String> {
+    let q = crate::direccion::codificar(texto);
+    let url = match prueba() {
+        Some(p) => format!("{p}/similares.json?q={q}"),
+        None => format!("https://suggestqueries.google.com/complete/search?client=firefox&ie=utf-8&oe=utf-8&q={q}"),
+    };
+    let r = curl(&url, &["--max-time".as_ref(), "4".as_ref()]).unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_slice(&r).unwrap_or_default();
+    v[1].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).take(6).collect()
+}
+
 /// Usa el curl que trae Windows, con ruta completa para no ejecutar otro que se llame igual.
 fn curl(url: &str, args: &[&std::ffi::OsStr]) -> io::Result<Vec<u8>> {
     #[cfg(windows)]

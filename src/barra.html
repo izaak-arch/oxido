@@ -3,7 +3,7 @@
 <style>
 :root{--fondo:#1d1a18;--panel:#2a2522;--linea:#3d3530;--texto:#f1e9e2;--tenue:#a89a8f;--cobre:#e08a55;--patina:#5fbfa8}
 *{box-sizing:border-box;margin:0}
-body{height:88px;overflow:hidden;background:var(--fondo);color:var(--texto);font:13px "Segoe UI",system-ui,sans-serif;user-select:none;-webkit-user-select:none}
+body{height:100vh;overflow:hidden;background:var(--fondo);color:var(--texto);font:13px "Segoe UI",system-ui,sans-serif;user-select:none;-webkit-user-select:none}
 button,input{font:inherit;color:inherit;background:none;border:0;outline:0}
 button{cursor:default}
 :focus-visible{outline:2px solid var(--patina);outline-offset:-2px}
@@ -36,6 +36,15 @@ form{height:47px;display:flex;align-items:center;gap:4px;padding:0 10px}
 #d{flex:1;min-width:0;height:33px;margin:0 6px;padding:0 12px;background:var(--panel);border-bottom:2px solid var(--linea);border-radius:4px 4px 0 0;font-size:14px;user-select:text;-webkit-user-select:text}
 #d:focus{outline:0;border-color:var(--cobre)}
 #d::placeholder{color:var(--tenue)}
+#s{list-style:none;padding:4px 0 10px;border-top:1px solid var(--linea);margin:0 10px;outline:0}
+#s li{display:flex;align-items:center;gap:12px;height:36px;padding:0 8px 0 14px;border-radius:4px;white-space:nowrap}
+#s li.on{background:var(--panel)}
+#s svg{flex:none;width:16px;height:16px;fill:none;stroke:var(--tenue);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#s .a{overflow:hidden;text-overflow:ellipsis;font-size:14px}#s b{font-weight:700}
+#s .b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--patina)}
+#s button{flex:none;width:26px;height:26px;border-radius:4px;display:grid;place-items:center;opacity:0}
+#s li:hover button,#s li.on button{opacity:1}#s button:hover{background:var(--linea)}#s button svg{width:10px;height:10px}
+[hidden]{display:none!important}
 #fav[aria-pressed=true]{color:var(--cobre)}#fav[aria-pressed=true] svg{fill:currentColor}
 </style>
 <nav><div id="pestanas" role="tablist"></div>
@@ -49,12 +58,13 @@ form{height:47px;display:flex;align-items:center;gap:4px;padding:0 10px}
 <button type="button" class="i" id="atras" data-o="atras" title="Atrás" aria-label="Atrás"><svg viewBox="0 0 24 24"><path d="M14 5l-7 7 7 7"/></svg></button>
 <button type="button" class="i" id="adelante" data-o="adelante" title="Adelante" aria-label="Adelante"><svg viewBox="0 0 24 24"><path d="M10 5l7 7-7 7"/></svg></button>
 <button type="button" class="i" data-o="recargar" title="Recargar (Ctrl+R)" aria-label="Recargar"><svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2-5M19 3v5h-5"/></svg></button>
-<input id="d" aria-label="Dirección o búsqueda" placeholder="Escribe una dirección o busca" autocomplete="off" spellcheck="false">
+<input id="d" role="combobox" aria-expanded="false" aria-controls="s" aria-autocomplete="both" aria-label="Dirección o búsqueda" placeholder="Escribe una dirección o busca" autocomplete="off" spellcheck="false">
 <button type="button" id="tienda" data-o="tienda" hidden>Agregar a Óxido</button>
 <button type="button" class="i" id="fav" title="Guardar en favoritos" aria-label="Favorito" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M7 4h10v16l-5-4-5 4z"/></svg></button>
 <button type="button" class="i" data-o="extensiones" title="Extensiones" aria-label="Extensiones"><svg viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></svg></button>
 <button type="button" class="i" data-o="descargas" title="Descargas (Ctrl+J)" aria-label="Descargas"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg></button>
 </form>
+<ul id="s" role="listbox" aria-label="Sugerencias" hidden></ul>
 <script>
 const $ = id => document.getElementById(id), d = $('d');
 const enviar = o => window.ipc.postMessage(o);
@@ -91,7 +101,8 @@ function pintar(nuevo) {
   $('atras').disabled = !e.atras;
   $('adelante').disabled = !e.adelante;
   const url = actual()?.url ?? '', clave = e.activa + ' ' + url;
-  if (clave !== mostrada) { d.value = url; mostrada = clave; }
+  // Un cambio de la página no pisa lo que se está escribiendo.
+  if (clave !== mostrada && !(escrito !== null && clave.startsWith(e.activa + ' ') && mostrada?.startsWith(e.activa + ' '))) { d.value = url; mostrada = clave; cerrarLista(); }
   pintarFav();
 }
 function pintarFav() {
@@ -120,10 +131,81 @@ addEventListener('mousemove', ev => {
   if (!(ev.buttons & 1)) agarre = null;
   if (agarre && Math.hypot(ev.screenX - agarre[0], ev.screenY - agarre[1]) > 3) { agarre = null; enviar('arrastrar'); }
 });
-$('f').onsubmit = ev => { ev.preventDefault(); if (d.value.trim()) { mostrada = null; enviar('ir ' + d.value); d.blur(); } };
+// Sugerencias. `escrito` es lo que puso la persona, sin lo que completa Óxido; null si no está escribiendo.
+let escrito = null, consulta = 0, elegida = -1, propias = [], ajenas = [], espera, completar = false;
+const LUPA = '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>', RELOJ = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg>', HOJA = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c3 3 3 13 0 16M12 4c-3 3-3 13 0 16"/></svg>';
+const opciones = () => [...propias, ...ajenas.filter(t => t.toLowerCase() !== escrito?.trim().toLowerCase() && !propias.some(o => o.b && o.q.toLowerCase() === t.toLowerCase())).map(t => ({ b: true, q: t, c: t, nueva: true }))].slice(0, 9);
+
+function cerrarLista() {
+  escrito = null; consulta++; elegida = -1; propias = []; ajenas = []; clearTimeout(espera);
+  if (!$('s').hidden) { $('s').hidden = true; d.setAttribute('aria-expanded', false); d.removeAttribute('aria-activedescendant'); enviar('altura 0'); }
+}
+function pedirLista(t) {
+  escrito = t; elegida = -1; const n = ++consulta;
+  enviar('sugerir ' + n + ' ' + t);
+  clearTimeout(espera);
+  // Las direcciones no se mandan a Google: no son búsquedas.
+  if (t.trim() && t.length < 100 && !/:\/\/|^[^\s]+\.[^\s]*\/|@/.test(t)) espera = setTimeout(() => enviar('similares ' + n + ' ' + t), 180);
+  else ajenas = [];
+}
+function sugerencias(n, l) {
+  if (n !== consulta || escrito === null) return;
+  propias = l;
+  const c = l.find(o => !o.b)?.c.replace(/\/$/, ''), t = escrito;
+  // Completa solo hasta el final del sitio, y nunca al borrar.
+  if (completar && t && !/\s/.test(t) && c?.toLowerCase().startsWith(t.toLowerCase()) && d.selectionEnd === d.value.length) {
+    const barra = c.indexOf('/', t.length), fin = barra < 0 ? c.length : barra;
+    d.value = t + c.slice(t.length, fin); d.setSelectionRange(t.length, d.value.length);
+  }
+  pintarLista();
+}
+function similares(n, l) { if (n === consulta && escrito !== null) { ajenas = l; pintarLista(); } }
+function pintarLista() {
+  const l = opciones(), t = (escrito || '').trim().toLowerCase();
+  if (elegida >= l.length) elegida = -1;
+  $('s').replaceChildren(...l.map((o, i) => {
+    const li = document.createElement('li'), a = document.createElement('span'), b = document.createElement('span'), txt = o.b ? o.q : o.t || o.c;
+    li.id = 's' + i; li.setAttribute('role', 'option'); li.setAttribute('aria-selected', i === elegida); if (i === elegida) li.className = 'on';
+    li.innerHTML = o.nueva ? LUPA : o.b ? RELOJ : HOJA;
+    a.className = 'a'; b.className = 'b'; b.textContent = o.b ? '' : o.c;
+    const k = t ? txt.toLowerCase().indexOf(t) : -1;
+    if (k >= 0 && txt.toLowerCase().length === txt.length) { const f = document.createElement('b'); f.textContent = txt.slice(k, k + t.length); a.append(txt.slice(0, k), f, txt.slice(k + t.length)); } else a.textContent = txt;
+    li.append(a, b);
+    if (!o.nueva) {
+      const x = document.createElement('button'); x.type = 'button'; x.tabIndex = -1; x.title = 'Quitar del historial'; x.setAttribute('aria-label', 'Quitar ' + txt + ' del historial');
+      x.innerHTML = '<svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8"/></svg>';
+      x.onmousedown = ev => { ev.preventDefault(); ev.stopPropagation(); quitar(o); };
+      li.append(x);
+    }
+    li.onmousedown = ev => { ev.preventDefault(); if (!ev.button) abrir(o); };
+    return li;
+  }));
+  const ver = l.length > 0;
+  $('s').hidden = !ver; d.setAttribute('aria-expanded', ver);
+  elegida >= 0 ? d.setAttribute('aria-activedescendant', 's' + elegida) : d.removeAttribute('aria-activedescendant');
+  enviar('altura ' + (ver ? $('s').offsetHeight : 0));
+}
+function quitar(o) { enviar('olvidar ' + (o.b ? 'b ' : 'p ') + o.q); completar = false; d.value = escrito; pedirLista(escrito); }
+function abrir(o) { mostrada = null; const q = o.q; enviar((o.b ? 'buscar ' : 'ir ') + q); cerrarLista(); d.blur(); }
+function mover(paso) {
+  const l = opciones(); if (!l.length) return;
+  elegida = (elegida + 1 + paso + l.length + 1) % (l.length + 1) - 1;
+  d.value = elegida < 0 ? escrito : l[elegida].c; pintarLista();
+}
+$('f').onsubmit = ev => {
+  ev.preventDefault();
+  if (elegida >= 0) return abrir(opciones()[elegida]);
+  if (d.value.trim()) { const t = d.value; mostrada = null; enviar('ir ' + t); cerrarLista(); d.blur(); }
+};
+d.oninput = ev => { completar = !ev.inputType?.startsWith('delete'); pedirLista(d.value); };
 d.onmouseup = () => { if (d.selectionStart === d.selectionEnd && !d.dataset.dentro) d.select(); d.dataset.dentro = 1; };
-d.onblur = () => delete d.dataset.dentro;
-d.onkeydown = ev => { if (ev.key === 'Escape') { d.value = actual()?.url ?? ''; d.select(); } };
+d.onmousedown = () => { if (!d.value && $('s').hidden) pedirLista(''); };
+d.onblur = () => { delete d.dataset.dentro; cerrarLista(); };
+d.onkeydown = ev => {
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); $('s').hidden ? pedirLista(d.value) : mover(ev.key === 'ArrowDown' ? 1 : -1); }
+  else if (ev.key === 'Delete' && ev.shiftKey && elegida >= 0) { ev.preventDefault(); const o = opciones()[elegida]; if (!o.nueva) quitar(o); }
+  else if (ev.key === 'Escape') { const abierta = !$('s').hidden; if (abierta && escrito) { d.value = escrito; cerrarLista(); } else { cerrarLista(); d.value = actual()?.url ?? ''; d.select(); } }
+};
 oncontextmenu = ev => { if (ev.target !== d) ev.preventDefault(); };
 enviar('lista');
 </script>
