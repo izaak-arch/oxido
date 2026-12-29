@@ -9,6 +9,9 @@ Los datos (sesiones, favoritos) se guardan en `%LOCALAPPDATA%\Oxido`.
 ## Segundo plano
 Al cerrar la ventana, Óxido sigue abierto y lo que suena continúa. Un clic en su icono junto al reloj la vuelve a abrir; clic derecho > Salir de Óxido lo cierra del todo. Cerrar la última pestaña también lo cierra.
 
+## Memoria
+Las pestañas sin uso apagan su motor (salvo que `src/ocupada.js` vea una llamada, algo escrito o una subida), y con la ventana escondida y todo apagado se cierra también la barra. Cotorra y Recado comparten el motor con Óxido: por eso las opciones de `src/ventana.rs` tienen que ser idénticas en los tres.
+
 ## Atajos
 | Tecla | Acción |
 |---|---|

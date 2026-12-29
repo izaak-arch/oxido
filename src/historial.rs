@@ -120,6 +120,10 @@ impl Historial {
         }
     }
 
+    pub fn icono(&self, url: &str) -> &str {
+        self.iconos.get(sitio(url)).map_or("", |i| i)
+    }
+
     pub fn olvidar(&mut self, busqueda: bool, que: &str) {
         self.lista.retain(|e| !(e.busqueda == busqueda && e.que == que));
         self.pendiente = true;

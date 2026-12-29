@@ -5,6 +5,8 @@ mod ajustes;
 mod direccion;
 mod extensiones;
 mod historial;
+#[cfg(windows)]
+mod ventana;
 
 use std::{borrow::Cow, fs, io, path::{Path, PathBuf}, rc::Rc, time::{Duration, Instant}};
 use extensiones::Extensiones;
@@ -22,8 +24,9 @@ const ALTO_BARRA: f64 = 88.0;
 const INICIO: &str = "oxido://localhost/inicio";
 const EXTENSIONES: &str = "oxido://localhost/extensiones";
 const AJUSTES: &str = "oxido://localhost/ajustes";
-#[cfg(windows)]
-const DORMIR: Duration = Duration::from_secs(300);
+const APAGAR: Duration = Duration::from_secs(if cfg!(debug_assertions) { 8 } else { 300 });
+/// Con la ventana cerrada en segundo plano ya no se va a volver enseguida.
+const APAGAR_CERRADA: Duration = Duration::from_secs(if cfg!(debug_assertions) { 4 } else { 60 });
 /// Sin uso por este rato, el motor suelta la memoria que tenía guardada.
 #[cfg(windows)]
 const SOLTAR: Duration = Duration::from_secs(60);
@@ -35,6 +38,8 @@ enum Ev {
     Barra(String),
     /// Atajo de teclado llegado desde una página (no confiable): solo órdenes sin argumento.
     Atajo(u32, String),
+    /// Respuesta de `ocupada.js`: si apagar esta pestaña haría perder algo.
+    Ocupada(u32, bool),
     /// Orden de la página de extensiones, comprobada por su dirección de origen.
     Extension(String),
     ExtensionLista(io::Result<Option<extensiones::Lista>>),
@@ -63,7 +68,7 @@ enum Ev {
 
 struct Pestana {
     id: u32,
-    /// `None` en una pestaña recuperada que todavía no se mira: su motor se crea al activarla.
+    /// `None` si su motor está apagado: recuperada y todavía sin mirar, o mucho rato sin uso. Se crea al activarla.
     vista: Option<WebView>,
     titulo: String,
     url: String,
@@ -73,8 +78,8 @@ struct Pestana {
     /// Se le pidió al motor gastar menos memoria.
     #[cfg(windows)]
     ahorrando: bool,
-    #[cfg(windows)]
-    dormida: bool,
+    /// Se le está preguntando a la página si se puede apagar.
+    preguntada: bool,
     /// Última vez que se vio.
     vista_el: Instant,
 }
@@ -82,9 +87,6 @@ struct Pestana {
 #[cfg(windows)]
 impl Pestana {
     fn ahorrar(&mut self, si: bool) {
-        if !si {
-            self.dormida = false; // al mostrarse, el motor la reanuda solo
-        }
         if self.ahorrando != si
             && let Some(v) = &self.vista
         {
@@ -98,7 +100,12 @@ struct Navegador {
     ventana: Window,
     contexto: WebContext,
     proxy: EventLoopProxy<Ev>,
-    barra: WebView,
+    /// `None` con la ventana escondida y todo apagado: así se cierra el motor completo.
+    barra: Option<WebView>,
+    /// Intentos seguidos de volver a encender el motor.
+    fallos: u32,
+    #[cfg(windows)]
+    descargas: ventana::Descargas,
     pestanas: Vec<Pestana>,
     activa: u32,
     siguiente_id: u32,
@@ -129,9 +136,7 @@ fn con_paginas(b: WebViewBuilder<'_>, primera: bool) -> WebViewBuilder<'_> {
     #[cfg(windows)]
     let b = {
         use wry::WebViewBuilderExtWindows;
-        // Los valores por defecto de wry apagan SmartScreen; aquí se conservan los demás y no ese.
-        b.with_browser_extensions_enabled(true)
-            .with_additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required")
+        b.with_browser_extensions_enabled(true).with_additional_browser_args(ventana::ARGUMENTOS)
     };
     // En Linux el protocolo se registra una sola vez por contexto; en Windows, una por vista.
     if !primera && cfg!(target_os = "linux") {
@@ -223,8 +228,7 @@ impl Navegador {
             cargando: !pendiente,
             #[cfg(windows)]
             ahorrando: false,
-            #[cfg(windows)]
-            dormida: false,
+            preguntada: false,
             vista_el: Instant::now(),
         });
         Ok(id)
@@ -239,6 +243,7 @@ impl Navegador {
             .with_devtools(true)
             .with_hotkeys_zoom(true)
             .with_clipboard(true)
+            .with_initialization_script_for_main_only(include_str!("ocupada.js"), true)
             .with_initialization_script_for_main_only(include_str!("atajos.js"), true)
             .with_ipc_handler(move |m| {
                 // La dirección la informa el motor junto con el mensaje: una página no la puede fingir.
@@ -270,7 +275,7 @@ impl Navegador {
         #[cfg(not(target_os = "linux"))]
         let vista = b.build_as_child(&self.ventana)?;
         #[cfg(windows)]
-        if let Err(e) = mostrar_descargas(&vista) {
+        if let Err(e) = self.descargas.mostrar(&vista) {
             avisar_error(&format!("Esta pestaña no podrá mostrar las descargas: {e}"));
         }
         #[cfg(windows)]
@@ -287,12 +292,8 @@ impl Navegador {
             p.vista_el = Instant::now();
         }
         let Some(i) = self.pestanas.iter().position(|p| p.id == id) else { return };
-        if self.pestanas[i].vista.is_none() {
-            match self.crear_vista(id, &self.pestanas[i].url.clone()) {
-                Ok(v) => self.pestanas[i].vista = Some(v),
-                Err(e) => return avisar_error(&format!("No se pudo abrir la pestaña: {e}")),
-            }
-            self.pestanas[i].cargando = true;
+        if let Err(e) = self.encender(i) {
+            return avisar_error(&format!("No se pudo abrir la pestaña: {e}"));
         }
         let marco = self.marco_pagina();
         let nueva = &mut self.pestanas[i];
@@ -308,6 +309,16 @@ impl Navegador {
             let _ = v.set_visible(false);
         }
         self.activa = id;
+    }
+
+    /// Crea el motor de una pestaña si lo tenía apagado.
+    fn encender(&mut self, i: usize) -> wry::Result<()> {
+        if self.pestanas[i].vista.is_none() {
+            let v = self.crear_vista(self.pestanas[i].id, &self.pestanas[i].url.clone())?;
+            self.pestanas[i].vista = Some(v);
+            self.pestanas[i].cargando = true;
+        }
+        Ok(())
     }
 
     /// Devuelve `true` si ya no quedan pestañas.
@@ -349,47 +360,126 @@ impl Navegador {
         false
     }
 
-    /// Baja la memoria de lo que no se usa y pausa las pestañas que llevan más rato sin verse.
-    #[cfg(windows)]
-    fn dormir(&mut self) {
-        let oculta = !self.ventana.is_visible() || self.ventana.is_minimized();
-        motor::memoria(&self.barra, oculta);
-        for p in &mut self.pestanas {
-            let Some(v) = &p.vista else { continue };
-            // Sonar cuenta como uso: ni un video ni una llamada se tocan.
-            if motor::suena(v) {
-                p.vista_el = Instant::now();
+    /// Minimizada o cerrada en segundo plano.
+    fn escondida(&self) -> bool {
+        !self.ventana.is_visible() || self.ventana.is_minimized()
+    }
+
+    fn se_ve(&self, id: u32) -> bool {
+        #[cfg(windows)]
+        let tapada = ventana::tapada(&self.ventana);
+        #[cfg(not(windows))]
+        let tapada = false;
+        id == self.activa && !self.escondida() && !tapada
+    }
+
+    fn sin_uso(&self, p: &Pestana) -> bool {
+        p.vista_el.elapsed() > if self.ventana.is_visible() { APAGAR } else { APAGAR_CERRADA } && !self.se_ve(p.id)
+    }
+
+    /// Baja la memoria de lo que no se usa y apaga el motor de las pestañas que llevan más rato sin verse.
+    fn ahorrar(&mut self) {
+        #[cfg(windows)]
+        {
+            if let Some(b) = &self.barra {
+                motor::memoria(b, self.escondida());
             }
-            let sin_uso = p.vista_el.elapsed();
-            // Detrás de otra ventana todavía se puede ver, así que la activa solo se pausa si no hay ventana.
-            if self.ajustes.dormir && !p.dormida && sin_uso > DORMIR && (oculta || p.id != self.activa) {
-                let _ = v.set_visible(false); // el motor solo pausa lo que no se ve
-                motor::dormir(v);
-                p.dormida = true;
+            for p in &mut self.pestanas {
+                // Sonar cuenta como uso: ni un video ni una llamada se tocan.
+                if p.vista.as_ref().is_some_and(motor::suena) {
+                    p.vista_el = Instant::now();
+                }
+                if p.vista_el.elapsed() > SOLTAR {
+                    p.ahorrar(true);
+                }
             }
-            if sin_uso > SOLTAR {
-                p.ahorrar(true);
+            if self.descargas.en_marcha() {
+                return;
+            }
+        }
+        if !self.ajustes.dormir {
+            return;
+        }
+        for i in 0..self.pestanas.len() {
+            let p = &self.pestanas[i];
+            let Some(v) = p.vista.as_ref().filter(|_| !p.preguntada && self.sin_uso(p)) else { continue };
+            let (id, proxy) = (p.id, self.proxy.clone());
+            let r = v.evaluate_script_with_callback("window.__ocupada?.(true)", move |r| drop(proxy.send_event(Ev::Ocupada(id, r == "true"))));
+            self.pestanas[i].preguntada = r.is_ok();
+        }
+        // Sin nada encendido, cerrar también la barra termina el motor entero.
+        if self.barra.is_some() && self.escondida() && !self.pestanas.is_empty() && self.pestanas.iter().all(|p| p.vista.is_none()) {
+            self.barra = None;
+            #[cfg(windows)]
+            ventana::soltar();
+        }
+    }
+
+    fn apagar(&mut self, id: u32, ocupada: bool) {
+        let Some(i) = self.pestanas.iter().position(|p| p.id == id) else { return };
+        let sin_uso = self.sin_uso(&self.pestanas[i]);
+        let p = &mut self.pestanas[i];
+        p.preguntada = false;
+        if ocupada {
+            p.vista_el = Instant::now(); // se le vuelve a preguntar más adelante
+        } else if sin_uso && let Some(v) = p.vista.take() {
+            if let Ok(u) = v.url()
+                && !u.is_empty()
+            {
+                p.url = u;
+            }
+            p.cargando = false;
+            #[cfg(windows)]
+            {
+                p.ahorrando = false;
             }
         }
     }
 
-    /// Mientras se mira, la pestaña activa no ahorra; si se durmió con la ventana minimizada, vuelve a mostrarse.
-    #[cfg(windows)]
+    /// Vuelve a encender lo que se apagó y mantiene despierta la pestaña que se está mirando.
     fn despertar(&mut self) {
-        if !self.ventana.is_visible() || self.ventana.is_minimized() {
+        if self.escondida() || self.fallos >= 20 {
             return;
         }
-        let al_frente = motor::al_frente(&self.ventana);
-        let Some(p) = self.pestanas.iter_mut().find(|p| p.id == self.activa) else { return };
-        if p.dormida
-            && let Some(v) = &p.vista
-        {
-            let _ = v.set_visible(true);
+        let Some(i) = self.pestanas.iter().position(|p| p.id == self.activa) else { return };
+        let apagada = self.pestanas[i].vista.is_none();
+        if self.barra.is_none() || (apagada && self.se_ve(self.activa)) {
+            // El motor anterior puede estar terminando de cerrarse: se insiste unos segundos antes de avisar.
+            if let Err(e) = self.encender_todo(i) {
+                self.fallos += 1;
+                if self.fallos == 20 {
+                    avisar_error(&format!("No se pudo volver a abrir la página. Cierra Óxido desde su icono junto al reloj y ábrelo de nuevo.\n\nDetalle: {e}"));
+                }
+                return;
+            }
+            self.fallos = 0;
+            self.activar(self.activa);
         }
-        if al_frente || p.dormida {
-            p.vista_el = Instant::now();
-            p.ahorrar(false);
+        #[cfg(windows)]
+        if ventana::al_frente(&self.ventana) {
+            self.pestanas[i].vista_el = Instant::now();
+            self.pestanas[i].ahorrar(false);
         }
+        #[cfg(not(windows))]
+        if self.se_ve(self.activa) {
+            self.pestanas[i].vista_el = Instant::now();
+        }
+    }
+
+    fn encender_todo(&mut self, i: usize) -> wry::Result<()> {
+        if self.barra.is_none() {
+            self.alto_lista = 0.0;
+            let b = armar_barra(&mut self.contexto, &self.ventana, &self.proxy, false);
+            #[cfg(target_os = "linux")]
+            let b = wry::WebViewBuilderExtUnix::build_gtk(b, &self.caja)?;
+            #[cfg(not(target_os = "linux"))]
+            let b = b.build_as_child(&self.ventana)?;
+            #[cfg(windows)]
+            motor::avisos(&b, !self.ajustes.sin_avisos);
+            self.barra = Some(b);
+            self.ultimo_estado.clear();
+        }
+        self.encender(i)
     }
 
     /// Deja escritas las pestañas abiertas para la próxima vez. Al actualizar se guardan siempre.
@@ -447,11 +537,16 @@ impl Navegador {
     }
 
     fn mostrar(&mut self) {
+        self.ventana.set_minimized(false);
         if !self.ventana.is_visible() {
             self.ventana.set_visible(true);
-            self.activar(self.activa);
+            self.fallos = 0;
+            self.despertar();
+            // Si sonaba en segundo plano nunca se apagó, pero estaba sin dibujar.
+            if self.barra.is_some() {
+                self.activar(self.activa);
+            }
         }
-        self.ventana.set_minimized(false);
         self.ventana.set_focus();
     }
 
@@ -551,7 +646,7 @@ impl Navegador {
                 #[cfg(windows)]
                 if nombre == "sin_avisos" {
                     // SmartScreen solo se apaga si todas las vistas están de acuerdo.
-                    for v in self.pestanas.iter().filter_map(|p| p.vista.as_ref()).chain([&self.barra]) {
+                    for v in self.pestanas.iter().filter_map(|p| p.vista.as_ref()).chain(&self.barra) {
                         motor::avisos(v, !self.ajustes.sin_avisos);
                     }
                 }
@@ -593,7 +688,8 @@ impl Navegador {
 
     fn listar_extensiones(&self) {
         let (ext, proxy) = (self.extensiones.clone(), self.proxy.clone());
-        let r = extensiones::motor::listar(&self.barra, move |l| {
+        let Some(barra) = &self.barra else { return };
+        let r = extensiones::motor::listar(barra, move |l| {
             let v = match l {
                 Ok(l) => serde_json::json!({"lista": ext.fichas(&l)}),
                 Err(e) => serde_json::json!({"lista": [], "error": format!("No se pudo leer la lista: {e}")}),
@@ -616,6 +712,7 @@ impl Navegador {
             };
             let _ = proxy.send_event(Ev::ExtensionAviso(v, true));
         };
+        let Some(barra) = &self.barra else { return Ok(()) };
         let r = match cmd {
             "lista" => {
                 self.listar_extensiones();
@@ -646,7 +743,7 @@ impl Navegador {
             "confirmar" => {
                 let Some(l) = self.por_aceptar.take() else { return Ok(()) };
                 let carpeta = l.carpeta.clone();
-                extensiones::motor::agregar(&self.barra, &carpeta, move |r| {
+                extensiones::motor::agregar(barra, &carpeta, move |r| {
                     let r = r.map_err(|e| e.to_string()).and_then(|id| ext.anotar(&id, &l.carpeta).map_err(|e| e.to_string()));
                     if r.is_err() {
                         ext.descartar(l);
@@ -656,13 +753,13 @@ impl Navegador {
             }
             "activar" | "desactivar" => {
                 let si = cmd == "activar";
-                extensiones::motor::cambiar(&self.barra, id.into(), Some(si), move |r| {
+                extensiones::motor::cambiar(barra, id.into(), Some(si), move |r| {
                     responder(if si { "Extensión activada" } else { "Extensión desactivada" }, r.map_err(|e| e.to_string()))
                 })
             }
             "quitar" => {
                 let id = id.to_string();
-                extensiones::motor::cambiar(&self.barra, id.clone(), None, move |r| {
+                extensiones::motor::cambiar(barra, id.clone(), None, move |r| {
                     responder("Extensión quitada", r.map_err(|e| e.to_string()).and_then(|_| ext.olvidar(&id).map_err(|e| e.to_string())))
                 })
             }
@@ -680,9 +777,15 @@ impl Navegador {
         Ok(())
     }
 
+    fn en_barra(&self, js: &str) {
+        let _ = self.barra.as_ref().map(|b| b.evaluate_script(js));
+    }
+
     fn enfocar_direccion(&self) {
-        let _ = self.barra.focus();
-        let _ = self.barra.evaluate_script("enfocar()");
+        if let Some(b) = &self.barra {
+            let _ = b.focus();
+            let _ = b.evaluate_script("enfocar()");
+        }
     }
 
     /// Ejecuta una orden. Devuelve `true` si hay que salir.
@@ -702,7 +805,7 @@ impl Navegador {
                 }
             }
             "lista" => self.ultimo_estado.clear(),
-            "favorito" => self.barra.evaluate_script("$('fav').click()")?,
+            "favorito" => self.en_barra("$('fav').click()"),
             "ajustes" => match self.pestanas.iter().find(|p| es_inicio(&p.url) && p.url.ends_with("/ajustes")).map(|p| p.id) {
                 Some(id) => self.activar(id),
                 None => self.nueva(Some(AJUSTES))?,
@@ -758,7 +861,7 @@ impl Navegador {
                 let (n, t) = arg.split_once(' ').unwrap_or((arg, ""));
                 let n: u32 = n.parse().unwrap_or(0);
                 if cmd == "sugerir" {
-                    self.barra.evaluate_script(&format!("sugerencias({n}, {})", serde_json::Value::from(self.historial.sugerir(t))))?;
+                    self.en_barra(&format!("sugerencias({n}, {})", serde_json::Value::from(self.historial.sugerir(t))));
                 } else {
                     self.pedir_similares(None, n, t);
                 }
@@ -771,8 +874,11 @@ impl Navegador {
                     self.acomodar();
                 }
                 #[cfg(windows)]
-                if self.alto_lista > 0.0 && antes == 0.0 {
-                    apilar(&self.barra, true);
+                if self.alto_lista > 0.0
+                    && antes == 0.0
+                    && let Some(b) = &self.barra
+                {
+                    apilar(b, true);
                 }
             }
             "tienda" => {
@@ -838,7 +944,9 @@ impl Navegador {
                 #[cfg(windows)]
                 let (icono, suena, muda) = p.vista.as_ref().map_or_else(Default::default, |v| (motor::icono(v), motor::suena(v), motor::muda(v)));
                 #[cfg(not(windows))]
-                let (icono, suena, muda) = ("", false, false);
+                let (icono, suena, muda) = (String::new(), false, false);
+                // Una pestaña apagada conserva el icono de su sitio.
+                let icono = if icono.is_empty() { self.historial.icono(&p.url).to_string() } else { icono };
                 serde_json::json!({"id": p.id, "titulo": p.titulo, "url": url, "cargando": p.cargando, "icono": icono, "suena": suena, "muda": muda})
             })
             .collect();
@@ -851,13 +959,13 @@ impl Navegador {
         .to_string();
         if estado != self.ultimo_estado {
             self.ventana.set_title(&titulo);
-            let _ = self.barra.evaluate_script(&format!("window.pintar && pintar({estado})"));
+            self.en_barra(&format!("window.pintar && pintar({estado})"));
             self.ultimo_estado = estado;
         }
         if completa != self.completa {
             self.completa = completa;
             self.ventana.set_fullscreen(completa.then_some(Fullscreen::Borderless(None)));
-            let _ = self.barra.set_visible(!completa);
+            let _ = self.barra.as_ref().map(|b| b.set_visible(!completa));
             self.acomodar();
         }
     }
@@ -869,7 +977,7 @@ impl Navegador {
     }
 
     fn acomodar(&self) {
-        let _ = self.barra.set_bounds(marco(&self.ventana, 0.0, Some(ALTO_BARRA + self.alto_lista)));
+        let _ = self.barra.as_ref().map(|b| b.set_bounds(marco(&self.ventana, 0.0, Some(ALTO_BARRA + self.alto_lista))));
         if let Some(v) = self.actual().and_then(|p| p.vista.as_ref()) {
             let _ = v.set_bounds(self.marco_pagina());
         }
@@ -956,12 +1064,11 @@ fn ser_unico(datos: &Path, url: Option<&str>) -> io::Result<Option<fs::File>> {
     }
 }
 
-fn iniciar(ventana: Window, proxy: EventLoopProxy<Ev>, url: Option<&str>) -> wry::Result<Navegador> {
-    let mut contexto = WebContext::new(Some(carpeta_datos()));
+fn armar_barra<'a>(contexto: &'a mut WebContext, ventana: &Window, proxy: &EventLoopProxy<Ev>, primera: bool) -> WebViewBuilder<'a> {
     let p = proxy.clone();
-    let b = con_paginas(WebViewBuilder::new_with_web_context(&mut contexto), true)
+    con_paginas(WebViewBuilder::new_with_web_context(contexto), primera)
         .with_url("oxido://localhost/barra")
-        .with_bounds(marco(&ventana, 0.0, Some(ALTO_BARRA)))
+        .with_bounds(marco(ventana, 0.0, Some(ALTO_BARRA)))
         .with_background_color((29, 26, 24, 255))
         .with_clipboard(true)
         .with_initialization_script(include_str!("atajos.js"))
@@ -969,7 +1076,16 @@ fn iniciar(ventana: Window, proxy: EventLoopProxy<Ev>, url: Option<&str>) -> wry
         .with_navigation_handler(|u| es_inicio(&u))
         .with_ipc_handler(move |m| {
             let _ = p.send_event(Ev::Barra(m.into_body()));
-        });
+        })
+}
+
+fn iniciar(ventana: Window, proxy: EventLoopProxy<Ev>, url: Option<&str>) -> wry::Result<Navegador> {
+    let mut contexto = WebContext::new(Some(carpeta_datos()));
+    #[cfg(windows)]
+    if let Err(e) = fs::write(carpeta_datos().join("motor.txt"), ventana::ARGUMENTOS) {
+        eprintln!("Cotorra y Recado no van a compartir el motor: {e}");
+    }
+    let b = armar_barra(&mut contexto, &ventana, &proxy, true);
     #[cfg(target_os = "linux")]
     let (barra, caja) = {
         use gtk::prelude::*;
@@ -980,7 +1096,18 @@ fn iniciar(ventana: Window, proxy: EventLoopProxy<Ev>, url: Option<&str>) -> wry
         (wry::WebViewBuilderExtUnix::build_gtk(b, &caja)?, caja)
     };
     #[cfg(not(target_os = "linux"))]
-    let barra = b.build_as_child(&ventana)?;
+    let barra = {
+        // Recién actualizado, el motor de la versión anterior puede seguir cerrándose con otras opciones.
+        let mut r = b.build_as_child(&ventana);
+        for _ in 0..20 {
+            if r.is_ok() {
+                break;
+            }
+            std::thread::sleep(SONDEO);
+            r = armar_barra(&mut contexto, &ventana, &proxy, false).build_as_child(&ventana);
+        }
+        r?
+    };
 
     let mut nav = Navegador {
         #[cfg(windows)]
@@ -988,7 +1115,10 @@ fn iniciar(ventana: Window, proxy: EventLoopProxy<Ev>, url: Option<&str>) -> wry
         ventana,
         contexto,
         proxy,
-        barra,
+        barra: Some(barra),
+        fallos: 0,
+        #[cfg(windows)]
+        descargas: Default::default(),
         pestanas: vec![],
         activa: 0,
         siguiente_id: 1,
@@ -1009,7 +1139,7 @@ fn iniciar(ventana: Window, proxy: EventLoopProxy<Ev>, url: Option<&str>) -> wry
         caja,
     };
     #[cfg(windows)]
-    motor::avisos(&nav.barra, !nav.ajustes.sin_avisos);
+    nav.barra.iter().for_each(|b| motor::avisos(b, !nav.ajustes.sin_avisos));
     nav.recuperar_sesion(url.is_none())?;
     // Sin enlace pedido, las pestañas pendientes (o la de inicio) las abre el primer pulso.
     if url.is_some() {
@@ -1022,7 +1152,7 @@ fn iniciar(ventana: Window, proxy: EventLoopProxy<Ev>, url: Option<&str>) -> wry
 #[cfg(windows)]
 mod motor {
     use super::{Ev, EventLoopProxy, WebView};
-    use webview2_com::{AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::*, TrySuspendCompletedHandler, take_pwstr};
+    use webview2_com::{AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::*, take_pwstr};
     use windows_core::{BOOL, Interface, PWSTR};
     use wry::WebViewExtWindows;
 
@@ -1062,18 +1192,6 @@ mod motor {
         if let Some(w) = como::<ICoreWebView2_19>(v) {
             let meta = if poca { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
             let _ = unsafe { w.SetMemoryUsageTargetLevel(meta) };
-        }
-    }
-    pub fn al_frente(v: &tao::window::Window) -> bool {
-        #[link(name = "user32")]
-        unsafe extern "system" {
-            fn GetForegroundWindow() -> isize;
-        }
-        unsafe { GetForegroundWindow() == tao::platform::windows::WindowExtWindows::hwnd(v) as isize }
-    }
-    pub fn dormir(v: &WebView) {
-        if let Some(w) = como::<ICoreWebView2_3>(v) {
-            let _ = unsafe { w.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())))) };
         }
     }
     /// Los atajos también con el foco dentro de un video o marco, donde `atajos.js` no llega.
@@ -1138,21 +1256,6 @@ mod tests {
             assert_eq!(x, None);
         }
     }
-}
-
-/// wry marca cada descarga como "atendida" y eso esconde la ventana de WebView2, incluida la pregunta
-/// de conservar archivos poco comunes, sin la cual la descarga no termina. Este aviso corre después del
-/// de wry y la vuelve a mostrar.
-#[cfg(windows)]
-fn mostrar_descargas(vista: &WebView) -> windows_core::Result<()> {
-    use webview2_com::{DownloadStartingEventHandler, Microsoft::Web::WebView2::Win32::ICoreWebView2_4};
-    use windows_core::Interface;
-    let w: ICoreWebView2_4 = wry::WebViewExtWindows::webview(vista).cast()?;
-    let aviso = DownloadStartingEventHandler::create(Box::new(|_, args| match args {
-        Some(a) => unsafe { a.SetHandled(false) },
-        None => Ok(()),
-    }));
-    unsafe { w.add_DownloadStarting(&aviso, &mut Default::default()) }
 }
 
 fn avisar_error(texto: &str) {
@@ -1256,6 +1359,7 @@ fn main() {
                             nav.anotar(id);
                         }
                     }
+                    Ev::Ocupada(id, si) => nav.apagar(id, si),
                     Ev::Extension(o) => salir = nav.extension(&o).map(|_| false),
                     Ev::ExtensionLista(r) => {
                         if let Some(l) = nav.por_aceptar.take() {
@@ -1288,7 +1392,7 @@ fn main() {
                     },
                     Ev::Inicio(id, o) => salir = nav.inicio(id, &o).map(|_| false),
                     Ev::Similares(de, n, l) => {
-                        let vista = de.map_or(Some(&nav.barra), |id| nav.en_inicio(id));
+                        let vista = de.map_or(nav.barra.as_ref(), |id| nav.en_inicio(id));
                         let _ = vista.map(|v| v.evaluate_script(&format!("window.similares && similares({n}, {})", serde_json::Value::from(l))));
                     }
                     #[cfg(windows)]
@@ -1298,12 +1402,10 @@ fn main() {
                     #[cfg(windows)]
                     Ev::Menu(o) => salir = nav.orden(&o),
                     Ev::Pulso => {
-                        #[cfg(windows)]
                         nav.despertar();
                         if nav.guardado.elapsed() > Duration::from_secs(10) {
                             nav.guardar_historial();
-                            #[cfg(windows)]
-                            nav.dormir();
+                            nav.ahorrar();
                         }
                         salir = nav.recibir_enlaces().map(|_| false);
                     }
