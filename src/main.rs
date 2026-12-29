@@ -23,7 +23,10 @@ const INICIO: &str = "oxido://localhost/inicio";
 const EXTENSIONES: &str = "oxido://localhost/extensiones";
 const AJUSTES: &str = "oxido://localhost/ajustes";
 #[cfg(windows)]
-const DORMIR: Duration = Duration::from_secs(600);
+const DORMIR: Duration = Duration::from_secs(300);
+/// Sin uso por este rato, el motor suelta la memoria que tenía guardada.
+#[cfg(windows)]
+const SOLTAR: Duration = Duration::from_secs(60);
 const BUSCAR_VERSION: Duration = Duration::from_secs(600);
 const SONDEO: Duration = Duration::from_millis(250);
 
@@ -60,16 +63,35 @@ enum Ev {
 
 struct Pestana {
     id: u32,
-    vista: WebView,
+    /// `None` en una pestaña recuperada que todavía no se mira: su motor se crea al activarla.
+    vista: Option<WebView>,
     titulo: String,
     url: String,
     /// Última dirección anotada en el historial.
     anotada: String,
     cargando: bool,
-    /// Pestaña recuperada que todavía no se mira: su dirección se carga al activarla.
-    pendiente: bool,
+    /// Se le pidió al motor gastar menos memoria.
+    #[cfg(windows)]
+    ahorrando: bool,
+    #[cfg(windows)]
+    dormida: bool,
     /// Última vez que se vio.
     vista_el: Instant,
+}
+
+#[cfg(windows)]
+impl Pestana {
+    fn ahorrar(&mut self, si: bool) {
+        if !si {
+            self.dormida = false; // al mostrarse, el motor la reanuda solo
+        }
+        if self.ahorrando != si
+            && let Some(v) = &self.vista
+        {
+            motor::memoria(v, si);
+            self.ahorrando = si;
+        }
+    }
 }
 
 struct Navegador {
@@ -191,6 +213,24 @@ impl Navegador {
     fn agregar(&mut self, url: &str, titulo: String, pendiente: bool) -> wry::Result<u32> {
         let id = self.siguiente_id;
         self.siguiente_id += 1;
+        let vista = if pendiente { None } else { Some(self.crear_vista(id, url)?) };
+        self.pestanas.push(Pestana {
+            id,
+            vista,
+            titulo,
+            url: url.into(),
+            anotada: String::new(),
+            cargando: !pendiente,
+            #[cfg(windows)]
+            ahorrando: false,
+            #[cfg(windows)]
+            dormida: false,
+            vista_el: Instant::now(),
+        });
+        Ok(id)
+    }
+
+    fn crear_vista(&mut self, id: u32, url: &str) -> wry::Result<WebView> {
         let p = &self.proxy;
         let (p1, p2, p3, p4) = (p.clone(), p.clone(), p.clone(), p.clone());
         let b = con_paginas(WebViewBuilder::new_with_web_context(&mut self.contexto), false)
@@ -223,8 +263,8 @@ impl Navegador {
                 }
                 let _ = p4.send_event(Ev::Abrir(url));
                 NewWindowResponse::Deny
-            });
-        let b = if pendiente { b.with_visible(false) } else { b.with_url(url) };
+            })
+            .with_url(url);
         #[cfg(target_os = "linux")]
         let vista = wry::WebViewBuilderExtUnix::build_gtk(b, &self.caja)?;
         #[cfg(not(target_os = "linux"))]
@@ -239,34 +279,33 @@ impl Navegador {
             motor::avisos(&vista, !self.ajustes.sin_avisos);
             motor::atajos(&vista, id, self.proxy.clone());
         }
-        self.pestanas.push(Pestana {
-            id,
-            vista,
-            titulo,
-            url: url.into(),
-            anotada: String::new(),
-            cargando: !pendiente,
-            pendiente,
-            vista_el: Instant::now(),
-        });
-        Ok(id)
+        Ok(vista)
     }
 
     fn activar(&mut self, id: u32) {
         if let Some(p) = self.pestanas.iter_mut().find(|p| p.id == self.activa) {
             p.vista_el = Instant::now();
         }
-        let Some(nueva) = self.pestanas.iter_mut().find(|p| p.id == id) else { return };
-        if std::mem::take(&mut nueva.pendiente) {
-            nueva.cargando = true;
-            let _ = nueva.vista.load_url(&nueva.url);
+        let Some(i) = self.pestanas.iter().position(|p| p.id == id) else { return };
+        if self.pestanas[i].vista.is_none() {
+            match self.crear_vista(id, &self.pestanas[i].url.clone()) {
+                Ok(v) => self.pestanas[i].vista = Some(v),
+                Err(e) => return avisar_error(&format!("No se pudo abrir la pestaña: {e}")),
+            }
+            self.pestanas[i].cargando = true;
         }
-        let Some(nueva) = self.pestanas.iter().find(|p| p.id == id) else { return };
-        let _ = nueva.vista.set_bounds(self.marco_pagina());
-        let _ = nueva.vista.set_visible(true);
-        let _ = nueva.vista.focus();
-        for p in self.pestanas.iter().filter(|p| p.id != id) {
-            let _ = p.vista.set_visible(false);
+        let marco = self.marco_pagina();
+        let nueva = &mut self.pestanas[i];
+        nueva.vista_el = Instant::now();
+        #[cfg(windows)]
+        nueva.ahorrar(false);
+        if let Some(v) = &nueva.vista {
+            let _ = v.set_bounds(marco);
+            let _ = v.set_visible(true);
+            let _ = v.focus();
+        }
+        for v in self.pestanas.iter().filter(|p| p.id != id).filter_map(|p| p.vista.as_ref()) {
+            let _ = v.set_visible(false);
         }
         self.activa = id;
     }
@@ -304,25 +343,52 @@ impl Navegador {
         self.ventana.set_visible(false);
         // Como una pestaña de fondo: el sonido sigue, pero no se gasta en dibujar la página.
         if let Some(p) = self.pestanas.iter_mut().find(|p| p.id == self.activa) {
-            let _ = p.vista.set_visible(false);
+            let _ = p.vista.as_ref().map(|v| v.set_visible(false));
             p.vista_el = Instant::now();
         }
         false
     }
 
-    /// Pausa las pestañas que llevan rato sin verse y no están sonando. Despiertan solas al mostrarse.
+    /// Baja la memoria de lo que no se usa y pausa las pestañas que llevan más rato sin verse.
     #[cfg(windows)]
     fn dormir(&mut self) {
-        if !self.ajustes.dormir {
+        let oculta = !self.ventana.is_visible() || self.ventana.is_minimized();
+        motor::memoria(&self.barra, oculta);
+        for p in &mut self.pestanas {
+            let Some(v) = &p.vista else { continue };
+            // Sonar cuenta como uso: ni un video ni una llamada se tocan.
+            if motor::suena(v) {
+                p.vista_el = Instant::now();
+            }
+            let sin_uso = p.vista_el.elapsed();
+            // Detrás de otra ventana todavía se puede ver, así que la activa solo se pausa si no hay ventana.
+            if self.ajustes.dormir && !p.dormida && sin_uso > DORMIR && (oculta || p.id != self.activa) {
+                let _ = v.set_visible(false); // el motor solo pausa lo que no se ve
+                motor::dormir(v);
+                p.dormida = true;
+            }
+            if sin_uso > SOLTAR {
+                p.ahorrar(true);
+            }
+        }
+    }
+
+    /// Mientras se mira, la pestaña activa no ahorra; si se durmió con la ventana minimizada, vuelve a mostrarse.
+    #[cfg(windows)]
+    fn despertar(&mut self) {
+        if !self.ventana.is_visible() || self.ventana.is_minimized() {
             return;
         }
-        let oculta = !self.ventana.is_visible();
-        for p in self.pestanas.iter_mut().filter(|p| !p.pendiente && (oculta || p.id != self.activa) && p.vista_el.elapsed() > DORMIR) {
-            // Si no se puede ahora, se vuelve a intentar en otros 10 minutos.
+        let al_frente = motor::al_frente(&self.ventana);
+        let Some(p) = self.pestanas.iter_mut().find(|p| p.id == self.activa) else { return };
+        if p.dormida
+            && let Some(v) = &p.vista
+        {
+            let _ = v.set_visible(true);
+        }
+        if al_frente || p.dormida {
             p.vista_el = Instant::now();
-            if !motor::suena(&p.vista) {
-                motor::dormir(&p.vista);
-            }
+            p.ahorrar(false);
         }
     }
 
@@ -331,7 +397,7 @@ impl Navegador {
         let mut v = serde_json::json!({"activa": 0, "pestanas": []});
         if self.ajustes.recuperar || self.actualizando {
             for p in &self.pestanas {
-                let url = if p.pendiente { p.url.clone() } else { p.vista.url().unwrap_or_default() };
+                let url = p.vista.as_ref().map_or_else(|| p.url.clone(), |v| v.url().unwrap_or_default());
                 if url.is_empty() || url == "about:blank" || es_inicio(&url) || url.starts_with("chrome-extension:") {
                     continue;
                 }
@@ -372,7 +438,7 @@ impl Navegador {
         use tao::platform::windows::WindowExtWindows;
         use tray_icon::menu::{ContextMenu, Menu, MenuItem};
         let Some(p) = self.pestanas.iter().find(|p| p.id == id) else { return };
-        let voz = if motor::muda(&p.vista) { "Activar sonido" } else { "Silenciar" };
+        let voz = if p.vista.as_ref().is_some_and(motor::muda) { "Activar sonido" } else { "Silenciar" };
         let menu = Menu::new();
         for (orden, texto) in [("recargar", "Recargar"), ("duplicar", "Duplicar"), ("silenciar", voz), ("otras", "Cerrar las demás"), ("cerrar", "Cerrar")] {
             let _ = menu.append(&MenuItem::with_id(format!("{orden} {id}"), texto, orden != "otras" || self.pestanas.len() > 1, None));
@@ -433,8 +499,8 @@ impl Navegador {
 
     /// Anota en el historial la página de una pestaña, si cambió, o su título nuevo.
     fn anotar(&mut self, id: u32) {
-        let Some(p) = self.pestanas.iter_mut().find(|p| p.id == id && !p.pendiente) else { return };
-        let Ok(url) = p.vista.url() else { return };
+        let Some(p) = self.pestanas.iter_mut().find(|p| p.id == id) else { return };
+        let Some(Ok(url)) = p.vista.as_ref().map(|v| v.url()) else { return };
         let nueva = p.anotada != url;
         self.historial.visitar(&url, &p.titulo, nueva);
         p.anotada = url;
@@ -444,8 +510,8 @@ impl Navegador {
         self.guardado = Instant::now();
         self.guardar_sesion();
         #[cfg(windows)]
-        for p in self.pestanas.iter().filter(|p| !p.pendiente) {
-            self.historial.poner_icono(&p.vista.url().unwrap_or_default(), &motor::icono(&p.vista));
+        for v in self.pestanas.iter().filter_map(|p| p.vista.as_ref()) {
+            self.historial.poner_icono(&v.url().unwrap_or_default(), &motor::icono(v));
         }
         // Perder el historial no debe interrumpir la navegación.
         if let Err(e) = self.historial.guardar() {
@@ -469,8 +535,8 @@ impl Navegador {
                 return Ok(());
             }
             "ir" | "buscar" => {
-                if let Some(p) = self.pestanas.iter().find(|p| p.id == id) {
-                    p.vista.load_url(&if cmd == "ir" { direccion::resolver(arg) } else { direccion::buscar(arg) })?;
+                if let Some(v) = self.pestanas.iter().find(|p| p.id == id).and_then(|p| p.vista.as_ref()) {
+                    v.load_url(&if cmd == "ir" { direccion::resolver(arg) } else { direccion::buscar(arg) })?;
                 }
                 return Ok(());
             }
@@ -485,7 +551,7 @@ impl Navegador {
                 #[cfg(windows)]
                 if nombre == "sin_avisos" {
                     // SmartScreen solo se apaga si todas las vistas están de acuerdo.
-                    for v in self.pestanas.iter().map(|p| &p.vista).chain([&self.barra]) {
+                    for v in self.pestanas.iter().filter_map(|p| p.vista.as_ref()).chain([&self.barra]) {
                         motor::avisos(v, !self.ajustes.sin_avisos);
                     }
                 }
@@ -502,7 +568,7 @@ impl Navegador {
     }
 
     fn en_inicio(&self, id: u32) -> Option<&WebView> {
-        self.pestanas.iter().find(|p| p.id == id && p.vista.url().is_ok_and(|u| es_inicio(&u))).map(|p| &p.vista)
+        self.pestanas.iter().find(|p| p.id == id)?.vista.as_ref().filter(|v| v.url().is_ok_and(|u| es_inicio(&u)))
     }
 
     fn pedir_similares(&self, de: Option<u32>, n: u32, texto: &str) {
@@ -520,8 +586,8 @@ impl Navegador {
     }
 
     fn avisar_extensiones(&self, v: &serde_json::Value) {
-        for p in self.pestanas.iter().filter(|p| p.vista.url().is_ok_and(|u| es_extensiones(&u))) {
-            let _ = p.vista.evaluate_script(&format!("window.recibir && recibir({v})"));
+        for vista in self.pestanas.iter().filter_map(|p| p.vista.as_ref()).filter(|v| v.url().is_ok_and(|u| es_extensiones(&u))) {
+            let _ = vista.evaluate_script(&format!("window.recibir && recibir({v})"));
         }
     }
 
@@ -664,8 +730,8 @@ impl Navegador {
             }
             #[cfg(windows)]
             "silenciar" => {
-                if let Some(p) = self.pestanas.iter().find(|p| p.id == id) {
-                    motor::silenciar(&p.vista, !motor::muda(&p.vista));
+                if let Some(v) = self.pestanas.iter().find(|p| p.id == id).and_then(|p| p.vista.as_ref()) {
+                    motor::silenciar(v, !motor::muda(v));
                 }
             }
             #[cfg(windows)]
@@ -679,8 +745,8 @@ impl Navegador {
                 }
             }
             "recargar" => {
-                if let Some(p) = self.pestanas.iter().find(|p| p.id == id && !p.pendiente) {
-                    p.vista.reload()?;
+                if let Some(v) = self.pestanas.iter().find(|p| p.id == id).and_then(|p| p.vista.as_ref()) {
+                    v.reload()?;
                 }
             }
             "extensiones" => match self.pestanas.iter().find(|p| es_extensiones(&p.url)).map(|p| p.id) {
@@ -720,18 +786,18 @@ impl Navegador {
                 }
             }
             _ => {
-                let Some(p) = self.actual() else { return Ok(false) };
+                let Some(v) = self.actual().and_then(|p| p.vista.as_ref()) else { return Ok(false) };
                 match cmd {
                     "ir" | "buscar" if !arg.trim().is_empty() => {
-                        p.vista.load_url(&if cmd == "ir" { direccion::resolver(arg) } else { direccion::buscar(arg) })?;
-                        p.vista.focus()?;
+                        v.load_url(&if cmd == "ir" { direccion::resolver(arg) } else { direccion::buscar(arg) })?;
+                        v.focus()?;
                     }
-                    "atras" => p.vista.go_back()?,
-                    "adelante" => p.vista.go_forward()?,
+                    "atras" => v.go_back()?,
+                    "adelante" => v.go_forward()?,
                     #[cfg(windows)]
                     "descargas" => {
                         use {webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_9, windows_core::Interface};
-                        let w = wry::WebViewExtWindows::webview(&p.vista);
+                        let w = wry::WebViewExtWindows::webview(v);
                         if let Err(e) = w.cast::<ICoreWebView2_9>().and_then(|w| unsafe { w.OpenDefaultDownloadDialog() }) {
                             avisar_error(&format!("No se pudo abrir la lista de descargas: {e}"));
                         }
@@ -746,19 +812,20 @@ impl Navegador {
     /// Lee el estado real de la pestaña activa y repinta la barra solo si algo cambió.
     fn sincronizar(&mut self) {
         let Some(p) = self.pestanas.iter_mut().find(|p| p.id == self.activa) else { return };
-        if let Ok(u) = p.vista.url()
+        let Some(v) = &p.vista else { return };
+        if let Ok(u) = v.url()
             && !u.is_empty()
         {
             p.url = u;
         }
-        let atras = p.vista.can_go_back().unwrap_or(false);
-        let adelante = p.vista.can_go_forward().unwrap_or(false);
+        let atras = v.can_go_back().unwrap_or(false);
+        let adelante = v.can_go_forward().unwrap_or(false);
         let titulo = if p.titulo.is_empty() { "Óxido".into() } else { format!("{} · Óxido", p.titulo) };
         #[cfg(windows)]
         let completa = {
             use wry::WebViewExtWindows;
             let mut si = Default::default();
-            unsafe { p.vista.webview().ContainsFullScreenElement(&mut si) }.is_ok() && si.as_bool()
+            unsafe { v.webview().ContainsFullScreenElement(&mut si) }.is_ok() && si.as_bool()
         };
         #[cfg(not(windows))]
         let completa = false; // WebKitGTK maneja solo la pantalla completa.
@@ -769,7 +836,7 @@ impl Navegador {
             .map(|p| {
                 let url = if es_inicio(&p.url) { "" } else { &p.url };
                 #[cfg(windows)]
-                let (icono, suena, muda) = (motor::icono(&p.vista), motor::suena(&p.vista), motor::muda(&p.vista));
+                let (icono, suena, muda) = p.vista.as_ref().map_or_else(Default::default, |v| (motor::icono(v), motor::suena(v), motor::muda(v)));
                 #[cfg(not(windows))]
                 let (icono, suena, muda) = ("", false, false);
                 serde_json::json!({"id": p.id, "titulo": p.titulo, "url": url, "cargando": p.cargando, "icono": icono, "suena": suena, "muda": muda})
@@ -803,8 +870,8 @@ impl Navegador {
 
     fn acomodar(&self) {
         let _ = self.barra.set_bounds(marco(&self.ventana, 0.0, Some(ALTO_BARRA + self.alto_lista)));
-        if let Some(p) = self.actual() {
-            let _ = p.vista.set_bounds(self.marco_pagina());
+        if let Some(v) = self.actual().and_then(|p| p.vista.as_ref()) {
+            let _ = v.set_bounds(self.marco_pagina());
         }
     }
 }
@@ -990,6 +1057,20 @@ mod motor {
             _ => String::new(),
         }
     }
+    /// Con `poca`, el motor suelta lo guardado; la página sigue viva.
+    pub fn memoria(v: &WebView, poca: bool) {
+        if let Some(w) = como::<ICoreWebView2_19>(v) {
+            let meta = if poca { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+            let _ = unsafe { w.SetMemoryUsageTargetLevel(meta) };
+        }
+    }
+    pub fn al_frente(v: &tao::window::Window) -> bool {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetForegroundWindow() -> isize;
+        }
+        unsafe { GetForegroundWindow() == tao::platform::windows::WindowExtWindows::hwnd(v) as isize }
+    }
     pub fn dormir(v: &WebView) {
         if let Some(w) = como::<ICoreWebView2_3>(v) {
             let _ = unsafe { w.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())))) };
@@ -1163,9 +1244,7 @@ fn main() {
                     Ev::Atajo(..) => {}
                     Ev::Titulo(id, t) => {
                         if let Some(p) = nav.pestanas.iter_mut().find(|p| p.id == id) {
-                            if !p.pendiente {
-                                p.titulo = t;
-                            }
+                            p.titulo = t;
                         }
                         nav.anotar(id);
                     }
@@ -1219,6 +1298,8 @@ fn main() {
                     #[cfg(windows)]
                     Ev::Menu(o) => salir = nav.orden(&o),
                     Ev::Pulso => {
+                        #[cfg(windows)]
+                        nav.despertar();
                         if nav.guardado.elapsed() > Duration::from_secs(10) {
                             nav.guardar_historial();
                             #[cfg(windows)]
